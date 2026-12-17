@@ -33,10 +33,24 @@ function wfsUrl(params) {
 
 const iso = (ms) => new Date(ms).toISOString().slice(0, 19) + 'Z';
 
-async function getCsv(params, signal) {
-  const r = await fetch(wfsUrl(params), { signal });
-  if (!r.ok) throw new Error(`WFS ${r.status}`);
-  const text = await r.text();
+// cacheName: keep the reply in the browser's Cache Storage under that name and
+// answer from it next time (for replies that cannot change, e.g. past seasons).
+async function getCsv(params, signal, cacheName = null) {
+  const url = wfsUrl(params);
+  let text = null, cache = null;
+  if (cacheName && globalThis.caches) {
+    try {
+      cache = await caches.open(cacheName);
+      const hit = await cache.match(url);
+      if (hit) text = await hit.text();
+    } catch { cache = null; }
+  }
+  if (text === null) {
+    const r = await fetch(url, { signal });
+    if (!r.ok) throw new Error(`WFS ${r.status}`);
+    text = await r.text();
+    if (cache && !text.startsWith('<')) cache.put(url, new Response(text)).catch(() => {});
+  }
   const lines = text.split(/\r?\n/).filter(Boolean);
   if (!lines.length) return [];
   if (lines[0].startsWith('<')) throw new Error('WFS error: ' + text.slice(0, 200));
@@ -80,6 +94,19 @@ export async function track({ start, end = Date.now() + 3600e3, code = null, eve
   if (every10) f.push(`dateFormat('mm', datetime) IN ('00','10','20','30','40','50')`);
   const rows = await getCsv({ cql_filter: f.join(' AND '), sortBy: 'datetime A', propertyName: PROPS }, signal);
   return rows.map(toPoint).filter((p) => p.lat !== null && p.lon !== null && p.lat > -90 && p.lat < 90);
+}
+
+// Positions only, light enough for a whole season: every record (step 1, one
+// a minute), or every 10 or 60 minutes, thinned on the server.
+const MINUTES = { 10: "IN ('00','10','20','30','40','50')", 60: "= '00'" };
+export async function positions({ start, end, step = 1, cache = null }, signal) {
+  const f = [`datetime BETWEEN '${iso(start)}' AND '${iso(end)}'`];
+  if (MINUTES[step]) f.push(`dateFormat('mm', datetime) ${MINUTES[step]}`);
+  const rows = await getCsv({ cql_filter: f.join(' AND '), sortBy: 'datetime A',
+    propertyName: 'set_code,datetime,latitude,longitude' }, signal, cache);
+  return rows.map((o) => ({ t: Date.parse(o.datetime + (o.datetime.endsWith('Z') ? '' : 'Z')),
+    lat: num(o.latitude), lon: num(o.longitude), code: o.set_code }))
+    .filter((p) => p.lat !== null && p.lon !== null && p.lat > -90 && p.lat < 90);
 }
 
 // first record of a set_code (its start time)

@@ -63,7 +63,7 @@ or the latest one when the ship is in port.
 |---|---|
 | `js/refs.js` | flat byte-reference store reader |
 | `js/seaice.js` | ASI days: index, then Bremen past its end |
-| `js/underway.js` | WFS: latest position, tracks (10-minute steps on the server), voyages, quality screens |
+| `js/underway.js` | WFS: latest position, tracks (10-minute steps on the server), positions only (for `docs/now/`, hourly for a whole season), voyages, quality screens |
 | `js/map2d.js` | canvas map |
 | `js/scene3d.js`, `js/bathy.js`, `js/bran.js`, `js/chart.js` | 3D view, GEBCO sampler, BRAN section, SVG chart |
 | `js/colors.js` | ramps (OKLCH, one hue each) |

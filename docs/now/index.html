@@ -7,79 +7,404 @@
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
-html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; }
+:root { --red: #c8102e; --ink: #1d2b36; --ink-2: #5a6772; --line: #cfd6dc; }
+html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; color: var(--ink); }
 #map { position: absolute; inset: 0; }
-#info { position: absolute; z-index: 1000; top: 10px; right: 10px; background: #fff; color: #1d2b36;
-        padding: 0.6em 0.8em; border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,0.3); font-size: 0.9em; max-width: 18em; }
-#info a { color: #c8102e; }
-#info select { font: inherit; }
+.box { position: absolute; z-index: 1000; background: #fff; border-radius: 6px;
+       box-shadow: 0 1px 4px rgba(0,0,0,0.3); font-size: 0.9em; }
+#info { top: 10px; right: 10px; padding: 0.6em 0.8em; width: 17em; }
+#info a { color: var(--red); }
+select, button, input { font: inherit; color: inherit; }
+button { background: #fff; border: 1px solid var(--line); border-radius: 4px; padding: 0.15em 0.55em; cursor: pointer; }
+button:disabled { opacity: 0.35; cursor: default; }
+.modes { display: flex; margin: 0.45em 0; }
+.modes button { flex: 1; border-radius: 0; }
+.modes button:first-child { border-radius: 4px 0 0 4px; }
+.modes button:last-child { border-radius: 0 4px 4px 0; border-left: none; }
+.modes button[aria-pressed="true"] { background: var(--ink); color: #fff; border-color: var(--ink); }
+.row { margin: 0.4em 0; }
+#status { margin: 0.45em 0; line-height: 1.4; font-variant-numeric: tabular-nums; }
+.muted { color: var(--ink-2); }
+.key { display: inline-block; width: 1.5em; vertical-align: middle; margin-right: 0.35em; }
+#bar { left: 10px; right: 10px; bottom: 24px; padding: 0.45em 0.7em; display: flex; align-items: center; gap: 0.5em; flex-wrap: wrap; }
+#bar[hidden] { display: none; }
+#season { min-width: 4.3em; text-align: center; font-weight: 600; }
+#slider { flex: 1 1 14em; min-width: 10em; accent-color: var(--red); }
+#when { font-variant-numeric: tabular-nums; min-width: 10em; }
 </style>
 </head>
 <body>
 <div id="map"></div>
-<div id="info">
-  <strong>Where's Nuyina now?</strong><br>
-  Last <select id="n">
-    <option value="180">3 hours</option>
-    <option value="720" selected>12 hours</option>
-    <option value="1440">24 hours</option>
-    <option value="4320">3 days</option>
-  </select> of track
-  <div id="status">loading...</div>
+<div id="info" class="box">
+  <strong>Where's Nuyina now?</strong>
+  <div class="modes" role="group" aria-label="Mode">
+    <button id="m-live" aria-pressed="true">Live</button><button id="m-hist" aria-pressed="false">Time slider</button>
+  </div>
+  <div class="row"><label><span id="n-pre">Last</span> <select id="n"></select> <span id="n-post">of track</span></label></div>
+  <div id="status">loading…</div>
+  <div class="row muted" id="legend"></div>
+  <div class="row"><button id="fit">Fit track</button></div>
   <a href="../">all Nuyina sites</a>
 </div>
-<script>
+<div id="bar" class="box" hidden>
+  <button id="s-prev" title="Previous season (June to June)">◀</button>
+  <span id="season"></span>
+  <button id="s-next" title="Next season">▶</button>
+  <button id="play">Play</button>
+  <select id="speed" title="Playback speed" aria-label="Playback speed">
+    <option value="1">1 hour/s</option>
+    <option value="6" selected>6 hours/s</option>
+    <option value="24">1 day/s</option>
+    <option value="168">1 week/s</option>
+  </select>
+  <input id="slider" type="range" min="0" max="10" step="10" value="0" aria-label="Time in season">
+  <span id="when"></span>
+</div>
+<script type="module">
+import { latest, positions, codeKind, codeLabel } from '../map/js/underway.js';
+
+const $ = (id) => document.getElementById(id);
+const MIN = 60e3, HOUR = 3600e3, DAY = 86400e3;
+const WINDOWS = [[60, '1 hour'], [180, '3 hours'], [360, '6 hours'], [720, '12 hours'], [1440, '1 day'],
+  [2880, '2 days'], [4320, '3 days'], [10080, '7 days'], [20160, '14 days'], [43200, '30 days']];
+const FIRST_SEASON = 2021;       // the record starts 2021-12-23
+const GAP = 3 * HOUR;            // no line across a gap longer than this
+const RED = '#c8102e', INK = '#1d2b36';
+
+// ---------- map ----------
 const map = L.map('map', { worldCopyJump: true }).setView([-50, 147], 3);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 18, attribution: '&copy; OpenStreetMap contributors'
 }).addTo(map);
-const layer = L.layerGroup().addTo(map);
-const qs = new URLSearchParams(location.search);
-const sel = document.getElementById('n');
-if (qs.get('n')) sel.value = qs.get('n');
+const seasonLine = L.polyline([], { color: INK, weight: 2, opacity: 0.4, interactive: false }).addTo(map);
+const trailLine = L.polyline([], { color: RED, weight: 3, opacity: 0.85, interactive: false }).addTo(map);
+const ship = L.circleMarker([0, 0], { radius: 7, color: '#fff', weight: 2, fillColor: RED, fillOpacity: 1 });
+let popup = '';
+ship.bindPopup(() => popup);
 
-function wfsUrl(n) {
-  return 'https://data.aad.gov.au/geoserver/ows?' + new URLSearchParams({
-    service: 'WFS', version: '2.0.0', request: 'GetFeature',
-    typeName: 'underway:nuyina_underway', outputFormat: 'application/json',
-    sortBy: 'datetime D', count: n
-  });
+// ---------- state ----------
+const qs = new URLSearchParams(location.search);
+const S = {
+  mode: qs.get('t') ? 'history' : 'live',
+  win: WINDOWS.some(([m]) => m === Number(qs.get('n'))) ? Number(qs.get('n')) : 2880,
+  latest: null,          // newest record
+  live: [],              // live mode: the window's positions
+  season: null,          // history mode: season year (June of that year to June of the next)
+  seasons: new Map(),    // year -> { pts (hourly), at }
+  backbone: [],          // the season's hourly positions
+  range: [0, 0],         // slider span, ms
+  t: qs.get('t') ? Date.parse(qs.get('t')) : null,
+  days: new Map(),       // `${step}|${utc day}` -> positions, for trail detail
+  detail: null,          // { from, to, step, pts } covering the trail
+  playing: false,
+};
+for (const [m, label] of WINDOWS) $('n').add(new Option(label, m, false, m === S.win));
+
+// ---------- helpers ----------
+const seasonOf = (ms) => { const d = new Date(ms); return d.getUTCMonth() >= 5 ? d.getUTCFullYear() : d.getUTCFullYear() - 1; };
+const seasonStart = (y) => Date.UTC(y, 5, 1);
+const seasonEnd = (y) => Date.UTC(y + 1, 5, 1);
+const seasonLabel = (y) => `${y}/${String((y + 1) % 100).padStart(2, '0')}`;
+const currentSeason = () => seasonOf(Date.now());
+const winLabel = () => WINDOWS.find(([m]) => m === S.win)[1];
+// trail detail: every record up to 3 days, every 10 minutes up to 14, else the hourly season
+const stepFor = (win) => (win <= 4320 ? 1 : win <= 20160 ? 10 : 60);
+const fmt = (ms) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+const wrap = (lon) => ((lon + 540) % 360) - 180;
+const fmtPos = (p) => {
+  const lon = wrap(p.lon);
+  return `${Math.abs(p.lat).toFixed(3)}°${p.lat < 0 ? 'S' : 'N'} ${Math.abs(lon).toFixed(3)}°${lon < 0 ? 'W' : 'E'}`;
+};
+const span = (ms) => { const m = Math.round(ms / MIN); return m < 120 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`; };
+const ago = (ms) => span(Date.now() - ms);
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+
+// positions -> Leaflet line parts, broken at gaps, longitudes kept continuous
+function lines(pts) {
+  const out = [];
+  let cur = [], prev = null, plon = 0;
+  for (const p of pts) {
+    let lon = p.lon;
+    if (prev) {
+      if (p.t - prev.t > GAP) { if (cur.length) out.push(cur); cur = []; }
+      while (lon - plon > 180) lon -= 360;
+      while (lon - plon < -180) lon += 360;
+    }
+    cur.push([p.lat, lon]);
+    prev = p; plon = lon;
+  }
+  if (cur.length) out.push(cur);
+  return out;
 }
 
-async function load() {
-  const status = document.getElementById('status');
-  status.textContent = 'loading...';
-  layer.clearLayers();
+// position at time t: interpolated between records less than GAP apart
+function at(pts, t) {
+  if (!pts.length || t < pts[0].t) return null;
+  let lo = 0, hi = pts.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (pts[mid].t <= t) lo = mid; else hi = mid - 1; }
+  const a = pts[lo], b = pts[lo + 1];
+  if (b && t > a.t && b.t - a.t <= GAP) {
+    const f = (t - a.t) / (b.t - a.t);
+    let dl = b.lon - a.lon;
+    if (dl > 180) dl -= 360; else if (dl < -180) dl += 360;
+    return { t, lat: a.lat + f * (b.lat - a.lat), lon: a.lon + f * dl, code: a.code, fix: a.t, between: true };
+  }
+  return { ...a, t, fix: a.t, between: false };
+}
+
+function showLegend() {
+  const trail = `<span class="key" style="border-top:3px solid ${RED}"></span>${S.mode === 'live' ? 'last ' : ''}${winLabel()}`;
+  const season = `<span class="key" style="border-top:2px solid ${INK};opacity:0.45"></span>${S.season !== null ? seasonLabel(S.season) : ''}, hourly`;
+  $('legend').innerHTML = S.mode === 'live' ? trail : `${trail}<br>${season}`;
+}
+
+function setUrl() {
+  const p = new URLSearchParams();
+  if (S.win !== 2880) p.set('n', S.win);
+  if (S.mode === 'history' && S.t !== null) p.set('t', new Date(S.t).toISOString().slice(0, 16) + 'Z');
+  const q = p.toString();
+  history.replaceState(null, '', q ? `?${q.replace(/%3A/g, ':')}` : location.pathname);
+}
+
+// keep fitted lines clear of the panel (beside it when there is room) and the slider bar
+function fitTo(b, opts = {}) {
+  if (!b.isValid()) return;
+  const wide = map.getSize().x > 700;
+  const right = wide ? $('info').offsetWidth + 40 : 30;
+  const bottom = S.mode === 'history' ? $('bar').offsetHeight + 50 : 30;
+  const top = wide ? 30 : $('info').offsetHeight + 30;
+  map.fitBounds(b, { paddingTopLeft: [30, top], paddingBottomRight: [right, bottom], ...opts });
+}
+const fitTrail = () => fitTo(trailLine.getBounds(), { maxZoom: 10 });
+
+function placeShip(parts) {
+  const last = parts.at(-1)?.at(-1);
+  if (last) ship.setLatLng(last).addTo(map); else ship.remove();
+  return last;
+}
+
+// ---------- live ----------
+let liveToken = 0;
+async function loadLive(fit) {
+  const token = ++liveToken;
+  $('status').textContent = 'loading…';
   try {
-    const url = qs.get('src') || wfsUrl(sel.value);
-    const data = await (await fetch(url)).json();
-    const f = (data.features || []).filter(x => x.geometry);
-    if (!f.length) { status.textContent = 'no data returned'; return; }
-    // oldest first; geometry is MultiPoint [lon, lat]; unwrap across the dateline
-    const pts = f.slice().reverse().map(x => {
-      const c = x.geometry.type === 'Point' ? x.geometry.coordinates : x.geometry.coordinates[0];
-      return [c[1], c[0]];
-    });
-    for (let i = 1; i < pts.length; i++) {
-      while (pts[i][1] - pts[i-1][1] > 180) pts[i][1] -= 360;
-      while (pts[i][1] - pts[i-1][1] < -180) pts[i][1] += 360;
-    }
-    const line = L.polyline(pts, { color: '#c8102e', weight: 3, opacity: 0.8 }).addTo(layer);
-    const last = pts[pts.length - 1];
-    const t = new Date(f[0].properties.datetime);
-    L.circleMarker(last, { radius: 7, color: '#fff', weight: 2, fillColor: '#c8102e', fillOpacity: 1 })
-      .addTo(layer).bindPopup('Nuyina<br>' + t.toUTCString());
-    map.fitBounds(line.getBounds(), { padding: [40, 40], maxZoom: 10 });
-    const ago = Math.round((Date.now() - t) / 60000);
-    status.innerHTML = 'Latest: ' + last[0].toFixed(3) + ', ' + (((last[1] + 540) % 360) - 180).toFixed(3) +
-      '<br>' + t.toISOString().slice(0, 16).replace('T', ' ') + ' UTC (' +
-      (ago < 120 ? ago + ' min' : Math.round(ago / 60) + ' h') + ' ago)';
+    const last = await latest();
+    if (!last) { $('status').textContent = 'no data returned'; return; }
+    S.latest = last;
+    const pts = await positions({ start: last.t - S.win * MIN, end: last.t + HOUR, step: stepFor(Math.min(S.win, 20160)) });
+    if (token !== liveToken || S.mode !== 'live') return;
+    S.live = pts;
+    renderLive(fit);
   } catch (e) {
-    status.textContent = 'could not load the feed: ' + e.message;
+    $('status').textContent = `could not load the feed: ${e.message}`;
   }
 }
-sel.addEventListener('change', load);
-load();
+
+async function poll() {
+  try {
+    const last = await latest();
+    if (!last) return;
+    S.latest = last;
+    if (S.mode !== 'live') return;
+    if (!S.live.length) return loadLive(false);
+    const more = await positions({ start: S.live.at(-1).t + 1000, end: last.t + HOUR, step: stepFor(Math.min(S.win, 20160)) });
+    if (S.mode !== 'live') return;
+    const t0 = last.t - S.win * MIN;
+    S.live = S.live.concat(more).filter((p) => p.t >= t0);
+    renderLive(false);
+  } catch { /* keep what is shown; try again next time */ }
+}
+
+function renderLive(fit) {
+  seasonLine.setLatLngs([]);
+  const parts = lines(S.live);
+  trailLine.setLatLngs(parts);
+  placeShip(parts);
+  if (fit) fitTrail();
+  const p = S.live.at(-1);
+  if (!p) { $('status').textContent = `no positions in the last ${winLabel()}`; return; }
+  popup = `Nuyina<br>${fmt(p.t)} UTC`;
+  $('status').innerHTML = `<b>${fmtPos(p)}</b><br>${fmt(p.t)} UTC (${ago(p.t)} ago)` +
+    `<br>${codeLabel(p.code)}` +
+    `<br><span class="muted">updates every 2 minutes</span> · <a href="../map/">sea ice now</a>`;
+  showLegend();
+}
+
+// ---------- time slider ----------
+let seasonToken = 0;
+async function openSeason(y, t, fit) {
+  y = clamp(y, FIRST_SEASON, currentSeason());
+  const token = ++seasonToken;
+  S.season = y;
+  $('season').textContent = seasonLabel(y);
+  $('s-prev').disabled = y <= FIRST_SEASON;
+  $('s-next').disabled = y >= currentSeason();
+  showLegend();
+  let entry = S.seasons.get(y);
+  const current = y === currentSeason();
+  if (!entry || (current && Date.now() - entry.at > 30 * MIN)) {
+    $('status').textContent = `reading ${seasonLabel(y)}, hourly positions…`;
+    try {
+      // a finished season cannot change: keep it in the browser
+      const done = seasonEnd(y) < Date.now() - DAY;
+      entry = { pts: await positions({ start: seasonStart(y), end: seasonEnd(y), step: 60, cache: done ? 'nuyina-now-seasons-v1' : null }), at: Date.now() };
+      S.seasons.set(y, entry);
+    } catch (e) {
+      if (token === seasonToken) $('status').textContent = `could not read ${seasonLabel(y)}: ${e.message}`;
+      return;
+    }
+  }
+  if (token !== seasonToken || S.mode !== 'history') return;
+  S.backbone = entry.pts;
+  const lo = seasonStart(y);
+  let hi = seasonEnd(y);
+  if (current) hi = Math.max(S.backbone.at(-1)?.t ?? lo, S.latest?.t ?? lo);
+  S.range = [lo, hi];
+  $('slider').max = Math.ceil((hi - lo) / MIN / 10) * 10;
+  S.t = clamp(t ?? hi, lo, hi);
+  S.detail = null;
+  seasonLine.setLatLngs(lines(S.backbone));
+  if (fit) fitTo(seasonLine.getBounds());
+  renderHistory();
+  settle();
+}
+
+function renderHistory() {
+  const t = S.t, t0 = t - S.win * MIN;
+  const d = S.detail;
+  const src = d && d.step === stepFor(S.win) && d.from <= t0 && d.to > t ? d.pts : S.backbone;
+  const pos = at(src, t) ?? null;
+  const pts = src.filter((p) => p.t > t0 && p.t <= t);
+  if (pos && (!pts.length || pts.at(-1).t < pos.t)) pts.push(pos);
+  const parts = lines(pts);
+  trailLine.setLatLngs(parts);
+  const ll = placeShip(parts);
+  if (S.playing && ll && !map.getBounds().contains(ll)) map.panTo(ll, { animate: false });
+  $('slider').value = Math.round((t - S.range[0]) / MIN);
+  $('when').textContent = `${fmt(t)} UTC`;
+  const day = new Date(t).toISOString().slice(0, 10);
+  if (!pos) {
+    $('status').innerHTML = `<b>${fmt(t)} UTC</b><br>no position yet this season`;
+    return;
+  }
+  const stale = !pos.between && t - pos.fix > 90 * MIN;
+  const link = `../map/?date=${day}` + (codeKind(pos.code) === 'voyage' ? `&voyage=${pos.code}` : '');
+  popup = `Nuyina<br>${fmt(t)} UTC`;
+  $('status').innerHTML = `<b>${fmtPos(pos)}</b><br>${fmt(t)} UTC · ${codeLabel(pos.code)}` +
+    (stale ? `<br><span class="muted">no position for ${span(t - pos.fix)}: last at ${fmt(pos.fix)}</span>` : '') +
+    `<br><a href="${link}">sea ice and ocean that day</a>`;
+}
+
+// once the slider rests: fetch the trail at full detail, by UTC day, and keep it
+let settleTimer = 0, detailAbort = null;
+function settle() {
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(async () => {
+    if (S.mode !== 'history' || S.playing) return;
+    setUrl();
+    const step = stepFor(S.win);
+    if (step === 60) return;
+    const t = S.t, t0 = t - S.win * MIN;
+    detailAbort?.abort();
+    const ctl = (detailAbort = new AbortController());
+    const d0 = Math.floor(t0 / DAY), d1 = Math.floor(t / DAY), today = Math.floor(Date.now() / DAY);
+    const missing = [];
+    for (let d = d0; d <= d1; d++) if (!S.days.has(`${step}|${d}`) || d >= today - 1) missing.push(d);
+    try {
+      if (missing.length) {
+        const a = missing[0], b = missing.at(-1);
+        const pts = await positions({ start: a * DAY, end: (b + 1) * DAY - 1000, step }, ctl.signal);
+        for (let d = a; d <= b; d++) S.days.set(`${step}|${d}`, []);
+        for (const p of pts) S.days.get(`${step}|${Math.floor(p.t / DAY)}`)?.push(p);
+        while (S.days.size > 120) S.days.delete(S.days.keys().next().value);
+      }
+    } catch { return; }
+    if (ctl.signal.aborted || S.mode !== 'history') return;
+    const pts = [];
+    for (let d = d0; d <= d1; d++) pts.push(...(S.days.get(`${step}|${d}`) || []));
+    S.detail = { from: d0 * DAY, to: (d1 + 1) * DAY, step, pts };
+    renderHistory();
+  }, 300);
+}
+
+function setTime(t) {
+  S.t = clamp(t, S.range[0], S.range[1]);
+  renderHistory();
+  settle();
+}
+
+function play(on) {
+  S.playing = on;
+  $('play').textContent = on ? 'Pause' : 'Play';
+  if (!on) { settle(); return; }
+  if (S.t >= S.range[1]) S.t = S.range[0];
+  let last = performance.now();
+  const tick = (now) => {
+    if (!S.playing) return;
+    const dt = Math.min(0.25, (now - last) / 1000);
+    last = now;
+    S.t = Math.min(S.range[1], S.t + dt * Number($('speed').value) * HOUR);
+    renderHistory();
+    if (S.t >= S.range[1]) play(false); else requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+// same calendar time, k seasons away
+function shiftYears(t, k) {
+  const d = new Date(t);
+  d.setUTCFullYear(d.getUTCFullYear() + k);
+  return d.getTime();
+}
+
+// ---------- modes ----------
+async function setMode(mode) {
+  if (S.playing) play(false);
+  S.mode = mode;
+  $('m-live').setAttribute('aria-pressed', mode === 'live');
+  $('m-hist').setAttribute('aria-pressed', mode === 'history');
+  $('bar').hidden = mode !== 'history';
+  $('n-pre').textContent = mode === 'live' ? 'Last' : 'Trail of';
+  $('n-post').textContent = mode === 'live' ? 'of track' : 'to the slider';
+  setUrl();
+  if (mode === 'live') {
+    S.detail = null;
+    await loadLive(true);
+  } else {
+    if (!S.latest) { try { S.latest = await latest(); } catch { /* the season read reports */ } }
+    const t = S.t ?? S.latest?.t ?? Date.now();
+    await openSeason(seasonOf(t), t, true);
+  }
+}
+
+$('m-live').addEventListener('click', () => { if (S.mode !== 'live') { S.t = null; setMode('live'); } });
+$('m-hist').addEventListener('click', () => { if (S.mode !== 'history') setMode('history'); });
+$('n').addEventListener('change', (e) => {
+  S.win = Number(e.target.value);
+  setUrl();
+  showLegend();
+  if (S.mode === 'live') loadLive(true); else { renderHistory(); settle(); }
+});
+$('fit').addEventListener('click', fitTrail);
+$('slider').addEventListener('input', (e) => setTime(S.range[0] + Number(e.target.value) * MIN));
+$('play').addEventListener('click', () => play(!S.playing));
+$('s-prev').addEventListener('click', () => { if (S.playing) play(false); openSeason(S.season - 1, shiftYears(S.t, -1), true); });
+$('s-next').addEventListener('click', () => { if (S.playing) play(false); openSeason(S.season + 1, shiftYears(S.t, 1), true); });
+document.addEventListener('keydown', (e) => {
+  if (S.mode !== 'history' || e.target.closest('input, select, textarea')) return;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault();
+    if (S.playing) play(false);
+    setTime(S.t + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? DAY : HOUR));
+  } else if (e.key === ' ') {
+    e.preventDefault();
+    play(!S.playing);
+  }
+});
+
+setMode(S.mode);
+setInterval(poll, 2 * 60e3);
 </script>
 </body>
 </html>
