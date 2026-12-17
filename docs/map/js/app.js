@@ -215,12 +215,13 @@ function updateSlider() {
   }
 }
 function updateMarker() {
-  if (S.day === null || !S.track.length) { map.setMarker(null); return; }
+  const set = (p) => { S.marker = p; map.setMarker(p); S.scene?.setMarker(p); };
+  if (S.day === null || !S.track.length) { set(null); return; }
   const noon = S.day * DAY + DAY / 2;
   const a = S.track[0].t, b = S.track[S.track.length - 1].t;
-  if (noon < a - DAY / 2 || noon > b + DAY / 2) { map.setMarker(null); return; }
+  if (noon < a - DAY / 2 || noon > b + DAY / 2) { set(null); return; }
   const p = S.track.reduce((best, q) => (Math.abs(q.t - noon) < Math.abs(best.t - noon) ? q : best));
-  map.setMarker(p);
+  set(p);
 }
 
 let dayToken = 0;
@@ -258,6 +259,9 @@ async function setDay(day) {
   }
 }
 
+// the MUR index, opened once when first needed (by the layer or the 3D chart)
+const murOpen = () => (S.murP ??= Mur.open().catch((e) => { S.murP = null; throw e; }));
+
 // MUR for the day shown (or the newest before it), when the layer is on
 let sstToken = 0;
 async function loadSst() {
@@ -266,9 +270,8 @@ async function loadSst() {
   const prov = $('sst-prov');
   let mur;
   try {
-    mur = await (S.murP ??= Mur.open());
+    mur = await murOpen();
   } catch (e) {
-    S.murP = null;
     prov.innerHTML = `<span class="warn">MUR index unavailable: ${e.message}</span>`;
     return;
   }
@@ -354,14 +357,14 @@ async function setMode(mode) {
     if (!S.scene) {
       try {
         const { Scene3D } = await import('./scene3d.js');
-        S.scene = new Scene3D($('view3d'), { year: Number(qs.get('year')) || null, onYear: setUrl, getDay: () => S.day });
+        S.scene = new Scene3D($('view3d'), { year: Number(qs.get('year')) || null, onYear: setUrl, getDay: () => S.day, getMur: murOpen });
       } catch (e) {
         $('view3d').querySelector('.help3d').textContent = `3D needs WebGL, which this browser could not start (${e.message}).`;
         setUrl();
         return;
       }
     }
-    S.scene.activate({ track: S.track, varDef: varDef(), range: S.range, ship: S.ship, field: S.field, sst: S.sst, sstOn: $('lay-sst').checked });
+    S.scene.activate({ track: S.track, varDef: varDef(), range: S.range, ship: S.ship, field: S.field, sst: S.sst, sstOn: $('lay-sst').checked, marker: S.marker });
   } else {
     S.scene?.deactivate();
   }

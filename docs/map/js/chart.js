@@ -24,7 +24,7 @@ export class LineChart {
     new ResizeObserver(() => this.data && this.render(this.data)).observe(host);
   }
 
-  // data: { x: number[], xLabel, yUnit, series: [{ name, color, values, width }], tooltip(i) }
+  // data: { x: number[], xLabel, yUnit, series: [{ name, color, values, width, dim }], tooltip(i), mark: { x, label } }
   render(data) {
     this.data = data;
     this.host.querySelector('svg')?.remove();
@@ -61,6 +61,15 @@ export class LineChart {
     xl.textContent = data.xLabel;
     const yl = el('text', { x: m.l + 4, y: m.t - 5, 'text-anchor': 'start' }, svg);
     yl.textContent = data.yUnit;
+
+    // a marked position (the day shown), under the lines
+    if (data.mark) {
+      const X = sx(data.mark.x), right = X > W - m.r - 80;
+      el('line', { x1: X, x2: X, y1: m.t, y2: H - m.b, stroke: 'var(--ink)', 'stroke-width': 1, 'stroke-dasharray': '3 3', opacity: 0.75 }, svg);
+      const t = el('text', { x: right ? X - 4 : X + 4, y: m.t + 9, 'text-anchor': right ? 'end' : 'start' }, svg);
+      t.textContent = data.mark.label;
+      t.style.fill = 'var(--ink)';
+    }
 
     // lines, then end labels nudged apart
     const ends = [];

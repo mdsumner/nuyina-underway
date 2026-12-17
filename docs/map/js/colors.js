@@ -87,8 +87,9 @@ export function elevationColor(z) {
 }
 
 // Categorical series, dark-surface steps of the validated default palette, fixed order.
-// categorical slots 1 to 5 (dark steps): ship, MUR, BRAN years
-export const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b'];
+// categorical slots 1 to 6 (dark steps), in chart order: ship, MUR on each
+// point's day, MUR on the day shown, BRAN years
+export const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23'];
 
 // chart and page chrome (dark)
 export const INK = { primary: '#efefef', secondary: '#9c9c9c', grid: '#303030', axis: '#474747', surface: '#191919' };

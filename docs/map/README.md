@@ -39,9 +39,13 @@ Two kinds of read:
 - **3D**: GEBCO under a region fitted to the track, the day's sea ice on the
   surface (MUR too, on request: it hides the section from above), and the BRAN
   temperature section hanging below the track (isotherms at −1 to 15 °C) for
-  the same calendar day in an earlier year. Under it, the ship's sea water
-  temperature along the track against MUR on the day shown and BRAN at the
-  surface for up to three years, downloadable as CSV.
+  the same calendar day in an earlier year. A ring, a line through the section
+  and the date mark where the ship was on the day shown (the 2D map's ring).
+  Under it, the ship's sea water temperature along the track against MUR on
+  the day the ship was at each point (full resolution, read day by day: about
+  0.3 MB a day, 17 MB for a 70-day voyage, kept for the session), MUR on the
+  day shown, and BRAN at the surface for up to three years, downloadable as
+  CSV.
 
 Sea water temperature has one fixed scale, −2 to 18 °C with a power stretch
 toward cold water: the track, the MUR field and the section, in both modes. On

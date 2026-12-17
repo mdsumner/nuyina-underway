@@ -10,7 +10,7 @@ import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import { fwd, inv, lonlatOf, fmtLat, fmtLon, fmtTime } from './map2d.js';
-import { GRID, isoDay, dateOf } from './seaice.js';
+import { GRID, isoDay, dateOf, dayOf } from './seaice.js';
 import { ICE_LUT, valueColor, elevationColor, hex, SERIES, VALUE_GRADIENT, scaleTicks } from './colors.js';
 import { Bran, BRAN_STORE } from './bran.js';
 import { elevations, GEBCO_NAME } from './bathy.js';
@@ -82,10 +82,11 @@ function sameDay(day, year) {
 }
 
 export class Scene3D {
-  constructor(el, { year = null, onYear, getDay } = {}) {
+  constructor(el, { year = null, onYear, getDay, getMur = null } = {}) {
     this.el = el;
     this.onYear = onYear;
     this.getDay = getDay;
+    this.getMur = getMur;
     this.wantYear = year;
     this.year = null;
     this.exag = Number($('exag').value);
@@ -117,6 +118,8 @@ export class Scene3D {
     // writes no depth and lies too close below them to separate by depth alone.
     this.lineMat = new LineMaterial({ vertexColors: true, linewidth: 3, worldUnits: false, transparent: true });
     this.caseMat = new LineMaterial({ color: 0x0b0b0b, linewidth: 6.5, worldUnits: false, transparent: true, depthWrite: false });
+    // the day marker's plumb line, drawn over everything
+    this.markMat = new LineMaterial({ color: 0xefefef, linewidth: 2, worldUnits: false, transparent: true, depthTest: false });
     this.chart = new LineChart($('chart-body'));
     this.branP = Bran.open();
     this.cache = new Map(); // `${day}|${trackKey}|${points}|${levels}` -> section promise
@@ -129,9 +132,10 @@ export class Scene3D {
   get day() { return this.getDay(); }
 
   // ---------- lifecycle ----------
-  activate({ track, varDef, range, ship, field, sst, sstOn = true }) {
+  activate({ track, varDef, range, ship, field, sst, sstOn = true, marker = null }) {
     this.active = true;
     this.ship = ship;
+    this.marker = marker;
     this.field = field;
     this.sst = sst;
     this.layers.sst = sstOn;
@@ -159,6 +163,7 @@ export class Scene3D {
     this.camera.updateProjectionMatrix();
     this.lineMat.resolution.set(w, h);
     this.caseMat.resolution.set(w, h);
+    this.markMat.resolution.set(w, h);
   }
 
   tipEl() { return this.el.querySelector('.tip'); }
@@ -207,6 +212,12 @@ export class Scene3D {
 
   setShip(p) { this.ship = p; if (this.active && this.built) this.buildShip(); }
 
+  // where the ship was on the day shown (the 2D map's ring)
+  setMarker(p) {
+    this.marker = p;
+    if (this.active && this.built) { this.buildMarker(); if (this.pts?.length) this.renderChart(); }
+  }
+
   setIce(field) {
     this.field = field;
     if (this.active && this.built) this.buildDrape();
@@ -228,7 +239,7 @@ export class Scene3D {
   setLayers(l) {
     Object.assign(this.layers, l);
     if (this.built && ['ice', 'sst', 'drape', 'sstDrape'].some((k) => k in l)) this.buildDrape();
-    if (this.built && 'sst' in l && this.pts?.length) this.renderChart();
+    if (this.built && 'sst' in l && this.pts?.length) { this.renderChart(); if (l.sst) this.loadMurTrack(); }
     this.applyVisibility();
   }
 
@@ -248,6 +259,7 @@ export class Scene3D {
       $('exag-v').textContent = `${this.exag}×`;
       for (const m of [this.terrain, this.curtain]) if (m) m.scale.y = this.exag;
       this.placeStations();
+      this.buildMarker();
     });
     for (const [id, key] of [['lay-curtain', 'curtain'], ['lay-drape', 'drape'], ['lay-sstdrape', 'sstDrape'], ['lay-bathy', 'bathy']]) {
       $(id).addEventListener('change', (e) => this.setLayers({ [key]: e.target.checked }));
@@ -305,6 +317,7 @@ export class Scene3D {
     this.buildTrack();
     this.buildStations();
     this.buildShip();
+    this.buildMarker();
     this.buildTerrain();
     this.loadOcean();
   }
@@ -354,6 +367,7 @@ export class Scene3D {
     this.terrainGrid = { nx, ny, values: res.values };
     this.world.add(mesh);
     this.placeStations();
+    this.buildMarker();
     this.applyVisibility();
   }
 
@@ -504,6 +518,47 @@ export class Scene3D {
     this.world.add(grp);
   }
 
+  // A ring at the surface (white on a dark band, as in 2D), a plumb line from
+  // above the surface through the section to the sea floor, and the date; all
+  // drawn over the rest so they show from any angle.
+  buildMarker() {
+    if (this.markerObj) {
+      this.world.remove(this.markerObj);
+      this.markerObj.traverse((n) => { n.geometry?.dispose?.(); if (n.material && n.material !== this.markMat) n.material.dispose(); if (n.isCSS2DObject) n.element.remove(); });
+      this.markerObj = null;
+    }
+    const p = this.marker, g = this.region;
+    if (!p || !g) return;
+    const [x, y] = fwd(p.lon, p.lat);
+    if (x < g.x0 || x > g.x1 || y < g.y0 || y > g.y1) return;
+    const R = (g.x1 - g.x0) / 1000;
+    const top = R / 16;
+    const z = this.elevationAt(p.lon, p.lat);
+    const bottom = (Math.min(0, z ?? -4000) / 1000) * this.exag;
+    const flatRing = (r0, r1) => new THREE.RingGeometry(r0, r1, 48).rotateX(-Math.PI / 2);
+    const over = { side: THREE.DoubleSide, transparent: true, depthTest: false, depthWrite: false };
+    const band = new THREE.Mesh(flatRing(R / 110, R / 42), new THREE.MeshBasicMaterial({ color: 0x0b0b0b, opacity: 0.55, ...over }));
+    const ring = new THREE.Mesh(flatRing(R / 62, R / 50), new THREE.MeshBasicMaterial({ color: 0xefefef, ...over }));
+    band.position.y = ring.position.y = 1.5;
+    band.renderOrder = 5;
+    ring.renderOrder = 6;
+    const lgeo = new LineGeometry();
+    lgeo.setPositions([0, top, 0, 0, bottom, 0]);
+    const line = new Line2(lgeo, this.markMat);
+    line.renderOrder = 6;
+    const lab = document.createElement('div');
+    lab.className = 'label3d day';
+    lab.textContent = isoDay(this.day);
+    const o = new CSS2DObject(lab);
+    o.position.y = top;
+    o.center.set(0.5, 1.15);
+    const grp = new THREE.Group();
+    grp.add(band, ring, line, o);
+    grp.position.copy(this.toScene(p.lon, p.lat, 0));
+    this.markerObj = grp;
+    this.world.add(grp);
+  }
+
   // ---------- the ocean section ----------
   status(html) { $('ocean-prov').innerHTML = html; }
 
@@ -539,6 +594,7 @@ export class Scene3D {
     const token = (this.oceanToken = (this.oceanToken || 0) + 1);
     this.oceanDay = this.day;
     if (!this.pts?.length) { this.status('no track to hang a section from'); return; }
+    this.loadMurTrack();
     let bran;
     try { bran = await this.branP; } catch (e) { this.status(`BRAN index unavailable: ${e.message}`); return; }
     const years = this.years(bran);
@@ -637,22 +693,58 @@ export class Scene3D {
     this.applyVisibility();
   }
 
+  // MUR on each point's own day, for the chart (read once per day; see Mur.alongTrack)
+  async loadMurTrack() {
+    if (!this.getMur || !this.layers.sst || !this.pts?.length) return;
+    const pts = this.pts;
+    const key = `${this.trackKey}|${pts.length}|${pts[pts.length - 1].t}`;
+    if (this.murTrack?.key === key) return;
+    const job = (this.murTrack = { key, values: null });
+    const st = $('chart-status');
+    st.textContent = 'MUR, ship\'s day: opening the index…';
+    let mur;
+    try { mur = await this.getMur(); } catch (e) {
+      if (job === this.murTrack) { st.textContent = `MUR index unavailable: ${e.message}`; this.murTrack = null; }
+      return;
+    }
+    const res = await mur.alongTrack(pts, {
+      onProgress: (p) => { if (job === this.murTrack) st.textContent = `MUR, ship's day: ${p.done} of ${p.total} days, ${(p.bytes / 1e6).toFixed(1)} MB`; },
+    });
+    if (job !== this.murTrack) return;
+    job.values = res.values;
+    st.textContent = `MUR, ship's day: ${res.days} days at 0.01°` +
+      (res.bytes ? `, ${(res.bytes / 1e6).toFixed(1)} MB` : '') + (res.missing ? `; ${res.missing} not in MUR yet` : '');
+    this.renderChart();
+  }
+
   // ---------- chart ----------
   renderChart() {
     const pts = this.pts, surf = this.surf || [];
     const series = [{ name: 'Nuyina underway', color: SERIES[0], width: 2, values: pts.map((p) => p.v?.[SST] ?? NaN) }];
     this.chartSst = this.sst;
-    if (this.sst && this.layers.sst) {
-      series.push({ name: `MUR ${isoDay(this.sst.day)}`, color: SERIES[1], width: 2, values: pts.map((p) => this.sst.sample(p.lon, p.lat)) });
+    const own = this.murTrack?.values;
+    if (this.layers.sst && own && own.length === pts.length) {
+      series.push({ name: 'MUR, ship\'s day', csv: 'MUR_ship_day', ownDay: true, color: SERIES[1], width: 2, values: Array.from(own) });
     }
-    surf.forEach((s, j) => series.push({ name: `BRAN ${isoDay(s.day)}`, color: SERIES[2 + j], width: s.year === this.year ? 2 : 1.5,
+    if (this.sst && this.layers.sst) {
+      series.push({ name: `MUR ${isoDay(this.sst.day)}`, color: SERIES[2], width: 1.5, dim: true, values: pts.map((p) => this.sst.sample(p.lon, p.lat)) });
+    }
+    surf.forEach((s, j) => series.push({ name: `BRAN ${isoDay(s.day)}`, color: SERIES[3 + j], width: s.year === this.year ? 2 : 1.5,
       dim: s.year !== this.year, values: Array.from(s.values) }));
     $('chart-legend').innerHTML = series.map((s) => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join('');
+    // the day marker, at the resampled point nearest its time
+    let mark = null;
+    if (this.marker) {
+      let best = 0;
+      pts.forEach((q, i) => { if (Math.abs(q.t - this.marker.t) < Math.abs(pts[best].t - this.marker.t)) best = i; });
+      mark = { x: Math.round(pts[best].km), label: isoDay(this.day) };
+    }
     this.chart.render({
+      mark,
       x: pts.map((p) => Math.round(p.km)), xLabel: 'km along track', yUnit: '°C', series,
       tooltip: (i) => {
         const p = pts[i];
-        const rows = series.map((s) => `<span style="color:${s.color}">●</span> ${s.name}: ${Number.isFinite(s.values[i]) ? s.values[i].toFixed(2) + ' °C' : 'no value'}`);
+        const rows = series.map((s) => `<span style="color:${s.color}">●</span> ${s.ownDay ? `MUR ${isoDay(dayOf(new Date(p.t)))}` : s.name}: ${Number.isFinite(s.values[i]) ? s.values[i].toFixed(2) + ' °C' : 'no value'}`);
         return `<b>${Math.round(p.km)} km</b> · ${fmtLat(p.lat)} ${fmtLon(p.lon)}<br><span class="dim">ship here ${fmtTime(p.t)}</span><br>${rows.join('<br>')}`;
       },
     });
@@ -661,7 +753,7 @@ export class Scene3D {
 
   downloadCsv() {
     if (!this.chartSeries || !this.pts) return;
-    const head = ['km', 'datetime', 'longitude', 'latitude', ...this.chartSeries.map((s) => s.name.replace(/[ ,]/g, '_'))];
+    const head = ['km', 'datetime', 'longitude', 'latitude', ...this.chartSeries.map((s) => s.csv ?? s.name.replace(/[ ,]/g, '_'))];
     const lines = [head.join(',')];
     this.pts.forEach((p, i) => {
       lines.push([Math.round(p.km), new Date(p.t).toISOString(), p.lon.toFixed(4), p.lat.toFixed(4),
