@@ -1,7 +1,8 @@
 import { SeaIce, dayOf, isoDay, ASI_STORE } from './seaice.js';
 import * as uw from './underway.js';
 import { Map2D, fmtLat, fmtLon, fmtTime, fwd } from './map2d.js';
-import { ICE_GRADIENT, VALUE_GRADIENT, scaleTicks } from './colors.js';
+import { ICE_GRADIENT, VALUE_GRADIENT, scaleTicks, valueLut } from './colors.js';
+import { Mur, sampler, MUR_INDEX } from './mur.js';
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -19,12 +20,23 @@ const S = {
   varKey: qs.get('var') ?? 'sea_water_temperature',
   range: [0, 1],
   scene: null,
+  murP: null,   // MUR index, opened when first needed
+  sst: null,    // { day, sample, lut, lo, hi, status } for the day shown
 };
+// MUR sea surface temperature shares the track's sea water temperature scale
+const SSTV = uw.VARS.find((v) => v.key === 'sea_water_temperature');
+const SST_LUT = valueLut(SSTV.domain[0], SSTV.domain[1], SSTV.gamma);
+const tickSpans = (ticks) => ticks
+  .map((t) => `<span class="${t.pos < 0.03 ? 'lo' : t.pos > 0.97 ? 'hi' : ''}" style="left:${(t.pos * 100).toFixed(1)}%">${t.label}</span>`).join('');
+if (qs.get('sst') === '0') { $('lay-sst').checked = false; $('sst-prov').textContent = 'hidden'; }
 
 const map = new Map2D($('view2d'));
 window.nuyinaMap = S; // for the console
 $('ice-bar').style.background = ICE_GRADIENT;
 $('var-bar').style.background = VALUE_GRADIENT;
+$('sst-bar').style.background = VALUE_GRADIENT;
+$('sst-ticks').innerHTML = tickSpans(scaleTicks(SSTV.domain[0], SSTV.domain[1], SSTV.gamma, SSTV.ticks));
+map.setLayers({ sst: $('lay-sst').checked });
 
 // ---------- helpers ----------
 function quantile(xs, q) {
@@ -45,6 +57,7 @@ function setUrl() {
   if (S.day !== null) p.set('date', isoDay(S.day));
   if (S.varKey !== 'sea_water_temperature') p.set('var', S.varKey);
   if (S.scene?.year) p.set('year', S.scene.year);
+  if (!$('lay-sst').checked) p.set('sst', '0');
   history.replaceState(null, '', '?' + p.toString());
 }
 const isCurrent = (v) => v && S.ship && v.code === S.ship.code;
@@ -158,8 +171,7 @@ function applyTrack(fit) {
   const v = S.voyage;
   $('var-legend').hidden = !vd;
   if (vd) {
-    $('var-ticks').innerHTML = scaleTicks(S.range[0], S.range[1], vd.gamma ?? 1, vd.ticks)
-      .map((t) => `<span class="${t.pos < 0.03 ? 'lo' : t.pos > 0.97 ? 'hi' : ''}" style="left:${(t.pos * 100).toFixed(1)}%">${t.label}</span>`).join('');
+    $('var-ticks').innerHTML = tickSpans(scaleTicks(S.range[0], S.range[1], vd.gamma ?? 1, vd.ticks));
     $('var-note').textContent = vd.domain
       ? `${vd.unit}, fixed scale stretched toward cold water (as the 3D section)`
       : `${vd.unit}, 2nd to 98th percentile of this voyage`;
@@ -222,6 +234,7 @@ async function setDay(day) {
   updateMarker();
   setUrl();
   S.scene?.setDay();
+  loadSst();
   if (!changed) return;
   const token = ++dayToken;
   const prov = $('ice-prov');
@@ -242,6 +255,47 @@ async function setDay(day) {
   } catch (e) {
     if (token !== dayToken) return;
     prov.innerHTML = `<span class="warn">${isoDay(day)}: ${e.message}</span>`;
+  }
+}
+
+// MUR for the day shown (or the newest before it), when the layer is on
+let sstToken = 0;
+async function loadSst() {
+  if (!$('lay-sst').checked || S.day === null) return;
+  const token = ++sstToken;
+  const prov = $('sst-prov');
+  let mur;
+  try {
+    mur = await (S.murP ??= Mur.open());
+  } catch (e) {
+    S.murP = null;
+    prov.innerHTML = `<span class="warn">MUR index unavailable: ${e.message}</span>`;
+    return;
+  }
+  if (token !== sstToken) return;
+  const d = mur.pick(S.day);
+  if (d === null) {
+    S.sst = null; map.setSst(null); S.scene?.setSst(null);
+    prov.textContent = `MUR starts ${isoDay(mur.first)}.`;
+    return;
+  }
+  const done = () => {
+    const behind = S.day - d;
+    prov.innerHTML = `<b>${isoDay(d)}</b>${behind > 0 ? `, the newest MUR day (${behind} day${behind > 1 ? 's' : ''} before the date shown)` : ''}; ${S.sst.status}. ` +
+      `The 0.08° overview of the 0.01° analysis: ${(S.sst.bytes / 1e6).toFixed(1)} MB of its <a href="${S.sst.href}">COG</a>, ` +
+      `found through the <a href="${MUR_INDEX}">index</a>. MUR to ${isoDay(mur.last)}.`;
+  };
+  if (S.sst?.day === d) { done(); return; }
+  prov.innerHTML = `reading MUR <b>${isoDay(d)}</b>…`;
+  try {
+    const b = await mur.band(d);
+    if (token !== sstToken) return;
+    S.sst = { day: d, sample: sampler(b), lut: SST_LUT, lo: SSTV.domain[0], hi: SSTV.domain[1], status: mur.status(d), bytes: b.bytes, href: b.href };
+    map.setSst(S.sst);
+    S.scene?.setSst(S.sst);
+    done();
+  } catch (e) {
+    if (token === sstToken) prov.innerHTML = `<span class="warn">MUR ${isoDay(d)}: ${e.message}</span>`;
   }
 }
 
@@ -277,6 +331,12 @@ document.addEventListener('keydown', (e) => {
 });
 $('fit').addEventListener('click', () => applyTrack(true));
 $('follow').addEventListener('click', () => { if (S.ship) { const [x, y] = fwd(S.ship.lon, S.ship.lat); map.centerOn(x, y); } });
+$('lay-sst').addEventListener('change', (e) => {
+  map.setLayers({ sst: e.target.checked });
+  S.scene?.setLayers({ sst: e.target.checked });
+  if (e.target.checked) loadSst(); else $('sst-prov').textContent = 'hidden';
+  setUrl();
+});
 for (const [id, key] of [['lay-ice', 'ice'], ['lay-track', 'track'], ['lay-grat', 'graticule'], ['lay-stations', 'stations']]) {
   $(id).addEventListener('change', (e) => { map.setLayers({ [key]: e.target.checked }); S.scene?.setLayers({ [key]: e.target.checked }); });
 }
@@ -301,7 +361,7 @@ async function setMode(mode) {
         return;
       }
     }
-    S.scene.activate({ track: S.track, varDef: varDef(), range: S.range, ship: S.ship, field: S.field });
+    S.scene.activate({ track: S.track, varDef: varDef(), range: S.range, ship: S.ship, field: S.field, sst: S.sst, sstOn: $('lay-sst').checked });
   } else {
     S.scene?.deactivate();
   }

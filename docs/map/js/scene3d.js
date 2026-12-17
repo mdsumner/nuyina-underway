@@ -1,4 +1,5 @@
-// 3D view: GEBCO sea floor, the day's sea ice on the surface, the track, and a
+// 3D view: GEBCO sea floor, the day's sea ice and MUR sea surface temperature on
+// the surface, the track, and a
 // BRAN temperature section hanging below the track for the same calendar day
 // in an earlier year. Scene units are km in EPSG:3976 about the region centre:
 // X east-ish (projected x), Z = -projected y, Y up (depth scaled by the exaggeration).
@@ -8,11 +9,11 @@ import { Line2 } from 'three/addons/lines/Line2.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
-import { fwd, inv, fmtLat, fmtLon, fmtTime } from './map2d.js';
+import { fwd, inv, lonlatOf, fmtLat, fmtLon, fmtTime } from './map2d.js';
 import { GRID, isoDay, dateOf } from './seaice.js';
 import { ICE_LUT, valueColor, elevationColor, hex, SERIES, VALUE_GRADIENT, scaleTicks } from './colors.js';
 import { Bran, BRAN_STORE } from './bran.js';
-import { elevations, GEBCO_STORE } from './bathy.js';
+import { elevations, GEBCO_NAME } from './bathy.js';
 import { STATIONS, VARS, haversineKm } from './underway.js';
 import { LineChart } from './chart.js';
 
@@ -88,7 +89,7 @@ export class Scene3D {
     this.wantYear = year;
     this.year = null;
     this.exag = Number($('exag').value);
-    this.layers = { ice: true, track: true, stations: true, curtain: true, drape: true, bathy: true };
+    this.layers = { ice: true, sst: true, track: true, stations: true, curtain: true, drape: true, sstDrape: false, bathy: true };
 
     const r = (this.renderer = new THREE.WebGLRenderer({ antialias: true }));
     r.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
@@ -111,7 +112,11 @@ export class Scene3D {
     this.world = new THREE.Group();
     this.scene.add(this.world);
 
-    this.lineMat = new LineMaterial({ vertexColors: true, linewidth: 3, worldUnits: false });
+    // The track and its dark casing (visible over a surface of the same colours)
+    // draw in the transparent pass, after the surface drape (renderOrder 2), which
+    // writes no depth and lies too close below them to separate by depth alone.
+    this.lineMat = new LineMaterial({ vertexColors: true, linewidth: 3, worldUnits: false, transparent: true });
+    this.caseMat = new LineMaterial({ color: 0x0b0b0b, linewidth: 6.5, worldUnits: false, transparent: true, depthWrite: false });
     this.chart = new LineChart($('chart-body'));
     this.branP = Bran.open();
     this.cache = new Map(); // `${day}|${trackKey}|${points}|${levels}` -> section promise
@@ -124,10 +129,12 @@ export class Scene3D {
   get day() { return this.getDay(); }
 
   // ---------- lifecycle ----------
-  activate({ track, varDef, range, ship, field }) {
+  activate({ track, varDef, range, ship, field, sst, sstOn = true }) {
     this.active = true;
     this.ship = ship;
     this.field = field;
+    this.sst = sst;
+    this.layers.sst = sstOn;
     this.resize();
     this.setTrack(track, varDef, range);
     requestAnimationFrame(this.loop);
@@ -151,6 +158,7 @@ export class Scene3D {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.lineMat.resolution.set(w, h);
+    this.caseMat.resolution.set(w, h);
   }
 
   tipEl() { return this.el.querySelector('.tip'); }
@@ -192,8 +200,9 @@ export class Scene3D {
     }
     this.buildTrack();
     this.buildShip();
-    if (this.drapeField !== this.field) this.buildDrape();
+    if (this.drapeField !== this.field || this.drapeSst !== this.sst) this.buildDrape();
     if (this.day !== this.oceanDay) this.loadOcean();
+    else if (this.chartSst !== this.sst) this.renderChart();
   }
 
   setShip(p) { this.ship = p; if (this.active && this.built) this.buildShip(); }
@@ -201,6 +210,11 @@ export class Scene3D {
   setIce(field) {
     this.field = field;
     if (this.active && this.built) this.buildDrape();
+  }
+
+  setSst(sst) {
+    this.sst = sst;
+    if (this.active && this.built) { this.buildDrape(); if (this.pts?.length) this.renderChart(); }
   }
 
   // the app's day changed: the section follows once the choice settles
@@ -213,14 +227,17 @@ export class Scene3D {
 
   setLayers(l) {
     Object.assign(this.layers, l);
+    if (this.built && ['ice', 'sst', 'drape', 'sstDrape'].some((k) => k in l)) this.buildDrape();
+    if (this.built && 'sst' in l && this.pts?.length) this.renderChart();
     this.applyVisibility();
   }
 
   applyVisibility() {
     const L = this.layers;
     if (this.terrain) this.terrain.visible = L.bathy;
-    if (this.drape) this.drape.visible = L.drape && L.ice;
+    // the drape holds what its toggles ask for (buildDrape)
     if (this.trackLine) this.trackLine.visible = L.track;
+    if (this.trackCase) this.trackCase.visible = L.track;
     if (this.curtain) this.curtain.visible = L.curtain;
     if (this.stations) this.stations.visible = L.stations;
   }
@@ -232,7 +249,7 @@ export class Scene3D {
       for (const m of [this.terrain, this.curtain]) if (m) m.scale.y = this.exag;
       this.placeStations();
     });
-    for (const [id, key] of [['lay-curtain', 'curtain'], ['lay-drape', 'drape'], ['lay-bathy', 'bathy']]) {
+    for (const [id, key] of [['lay-curtain', 'curtain'], ['lay-drape', 'drape'], ['lay-sstdrape', 'sstDrape'], ['lay-bathy', 'bathy']]) {
       $(id).addEventListener('change', (e) => this.setLayers({ [key]: e.target.checked }));
     }
     $('chart-csv').addEventListener('click', () => this.downloadCsv());
@@ -343,22 +360,39 @@ export class Scene3D {
   buildDrape() {
     if (this.drape) { this.world.remove(this.drape); this.drape.geometry.dispose(); this.drape.material.map?.dispose(); this.drape.material.dispose(); this.drape = null; }
     this.drapeField = this.field;
-    if (!this.field || !this.region) return;
+    this.drapeSst = this.sst;
+    const L = this.layers;
+    const ice = L.drape && L.ice ? this.field : null, sst = L.sstDrape && L.sst ? this.sst : null;
+    if ((!ice && !sst) || !this.region) return;
     const g = this.region;
     const wkm = (g.x1 - g.x0) / 1000, hkm = (g.y1 - g.y0) / 1000;
     const tw = Math.min(2048, Math.ceil((wkm * 1000) / GRID.res)), th = Math.min(2048, Math.ceil((hkm * 1000) / GRID.res));
     const cv = document.createElement('canvas');
     cv.width = tw; cv.height = th;
     const img = new ImageData(tw, th);
-    const px = new Uint32Array(img.data.buffer), lut = new Uint32Array(ICE_LUT.buffer), d = this.field.data;
-    for (let j = 0; j < th; j++) {
-      const y = g.y1 - ((j + 0.5) / th) * (g.y1 - g.y0);
-      const r = Math.floor((GRID.ymax - y) / GRID.res);
-      if (r < 0 || r >= GRID.ny) continue;
-      for (let i = 0; i < tw; i++) {
-        const x = g.x0 + ((i + 0.5) / tw) * (g.x1 - g.x0);
-        const c = Math.floor((x - GRID.xmin) / GRID.res);
-        if (c >= 0 && c < GRID.nx) px[j * tw + i] = lut[d[r * GRID.nx + c]];
+    const px = new Uint32Array(img.data.buffer), lut = new Uint32Array(ICE_LUT.buffer);
+    if (sst) {
+      const k = (sst.lut.length - 1) / (sst.hi - sst.lo), top = sst.lut.length - 1;
+      for (let j = 0; j < th; j++) {
+        const y = g.y1 - ((j + 0.5) / th) * (g.y1 - g.y0);
+        for (let i = 0; i < tw; i++) {
+          const [lon, lat] = lonlatOf(g.x0 + ((i + 0.5) / tw) * (g.x1 - g.x0), y);
+          const v = sst.sample(lon, lat);
+          if (v === v) px[j * tw + i] = sst.lut[Math.max(0, Math.min(top, Math.round((v - sst.lo) * k)))];
+        }
+      }
+    }
+    if (ice) {
+      const d = ice.data;
+      for (let j = 0; j < th; j++) {
+        const y = g.y1 - ((j + 0.5) / th) * (g.y1 - g.y0);
+        const r = Math.floor((GRID.ymax - y) / GRID.res);
+        if (r < 0 || r >= GRID.ny) continue;
+        for (let i = 0; i < tw; i++) {
+          const x = g.x0 + ((i + 0.5) / tw) * (g.x1 - g.x0);
+          const c = Math.floor((x - GRID.xmin) / GRID.res);
+          if (c >= 0 && c < GRID.nx) { const q = lut[d[r * GRID.nx + c]]; if (q) px[j * tw + i] = q; }
+        }
       }
     }
     cv.getContext('2d').putImageData(img, 0, 0);
@@ -376,6 +410,7 @@ export class Scene3D {
 
   buildTrack() {
     if (this.trackLine) { this.world.remove(this.trackLine); this.trackLine.geometry.dispose(); this.trackLine = null; }
+    if (this.trackCase) { this.world.remove(this.trackCase); this.trackCase = null; }
     const tr = this.track || [];
     if (tr.length < 2 || !this.region) return;
     const pos = [], col = [];
@@ -395,6 +430,11 @@ export class Scene3D {
     line.renderOrder = 3;
     this.trackLine = line;
     this.world.add(line);
+    const casing = new Line2(geo, this.caseMat);
+    casing.renderOrder = 2.5;
+    casing.visible = this.layers.track;
+    this.trackCase = casing;
+    this.world.add(casing);
     this.applyVisibility();
   }
 
@@ -601,7 +641,11 @@ export class Scene3D {
   renderChart() {
     const pts = this.pts, surf = this.surf || [];
     const series = [{ name: 'Nuyina underway', color: SERIES[0], width: 2, values: pts.map((p) => p.v?.[SST] ?? NaN) }];
-    surf.forEach((s, j) => series.push({ name: `BRAN ${isoDay(s.day)}`, color: SERIES[1 + j], width: s.year === this.year ? 2 : 1.5,
+    this.chartSst = this.sst;
+    if (this.sst && this.layers.sst) {
+      series.push({ name: `MUR ${isoDay(this.sst.day)}`, color: SERIES[1], width: 2, values: pts.map((p) => this.sst.sample(p.lon, p.lat)) });
+    }
+    surf.forEach((s, j) => series.push({ name: `BRAN ${isoDay(s.day)}`, color: SERIES[2 + j], width: s.year === this.year ? 2 : 1.5,
       dim: s.year !== this.year, values: Array.from(s.values) }));
     $('chart-legend').innerHTML = series.map((s) => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join('');
     this.chart.render({
@@ -625,7 +669,7 @@ export class Scene3D {
     });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
-    a.download = `nuyina-sst-bran-${isoDay(this.day)}.csv`;
+    a.download = `nuyina-sst-${isoDay(this.day)}.csv`;
     a.click();
   }
 
@@ -651,7 +695,7 @@ export class Scene3D {
       const [lon, lat] = inv(x, y);
       const z = (hit.point.y / this.exag) * 1000;
       lines.push(`<b>${fmtLat(lat)} ${fmtLon(lon)}</b>`, `${z < 0 ? 'sea floor' : 'elevation'} ${Math.round(z)} m`,
-        `<span class="dim">GEBCO 2025 (${this.gebcoLevel?.replace('elevation_', '') ?? ''})</span>`);
+        `<span class="dim">${GEBCO_NAME}, ${this.gebcoLevel ?? ''}</span>`);
     }
     tip.innerHTML = lines.join('<br>');
     tip.hidden = false;

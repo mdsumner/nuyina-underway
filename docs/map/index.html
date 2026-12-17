@@ -60,6 +60,12 @@
     </section>
 
     <section>
+      <h2>Sea surface temperature <label class="tog"><input type="checkbox" id="lay-sst" checked> show</label></h2>
+      <div class="legend"><div class="bar" id="sst-bar"></div><div class="ticks abs" id="sst-ticks"></div><div class="scale-note">°C, MUR analysis under the sea ice; the same scale as the track's sea water temperature</div></div>
+      <p class="prov" id="sst-prov">…</p>
+    </section>
+
+    <section>
       <h2>Track <label class="tog"><input type="checkbox" id="lay-track" checked> show</label></h2>
       <label class="field block">Colour by <select id="var"></select></label>
       <div class="legend" id="var-legend"><div class="bar" id="var-bar"></div><div class="ticks abs" id="var-ticks"></div><div class="scale-note" id="var-note"></div></div>
@@ -73,6 +79,7 @@
       <label class="field block">Vertical exaggeration <input type="range" id="exag" min="10" max="300" value="120"> <span id="exag-v">120×</span></label>
       <label class="tog"><input type="checkbox" id="lay-curtain" checked> section</label>
       <label class="tog"><input type="checkbox" id="lay-drape" checked> sea ice on the surface</label>
+      <label class="tog"><input type="checkbox" id="lay-sstdrape"> SST on the surface (hides the section from above)</label>
       <label class="tog"><input type="checkbox" id="lay-bathy" checked> sea floor</label>
       <p class="prov" id="ocean-prov"></p>
     </section>
@@ -89,7 +96,8 @@
         <li>Sea ice: University of Bremen <a href="https://seaice.uni-bremen.de/sea-ice-concentration/amsre-amsr2/">ASI AMSR2 v5.4</a> (Spreen et al. 2008), via its <a href="https://data.source.coop/ausantarctic/ausantarctic-scratch/seaice/asi-amsr2-v5.4-daily-south/stac/collection.json">source.coop index</a></li>
         <li>Track: <a href="https://data.aad.gov.au/geoserver/ows?service=WFS&amp;version=2.0.0&amp;request=GetCapabilities">AAD underway WFS</a>, live</li>
         <li>Ocean: <a href="https://research.csiro.au/bluelink/">Bluelink BRAN2023</a> (CSIRO, Bureau of Meteorology, Defence) at NCI, via its <a href="https://data.source.coop/ausantarctic/ausantarctic-scratch/bluelink/bluelink-daily-temp/stac/collection.json">source.coop index</a></li>
-        <li>Sea floor: <a href="https://www.gebco.net/">GEBCO 2025</a>, via its <a href="https://data.source.coop/ausantarctic/gebco/virtual/gebco-2025/stac/collection.json">source.coop index</a>; not for navigation</li>
+        <li>Sea surface temperature: <a href="https://podaac.jpl.nasa.gov/dataset/MUR-JPL-L4-GLOB-v4.1">GHRSST MUR v4.1</a> (NASA JPL), Cloud-Optimized GeoTIFFs on <a href="https://source.coop/ausantarctic/ghrsst-mur-v2">source.coop</a>, found through its <a href="https://data.source.coop/ausantarctic/ghrsst-mur-v2/ghrsst-mur-v2.parquet">index</a></li>
+        <li>Sea floor: <a href="https://www.gebco.net/">GEBCO 2026</a>, its <a href="https://data.source.coop/ausantarctic/gebco/GEBCO_2026.tif">Cloud-Optimized GeoTIFF</a> on source.coop; not for navigation</li>
       </ul>
       <p class="note">Science-dev work, not an official Australian Antarctic Division product. <a href="https://github.com/mdsumner/nuyina-underway/tree/main/docs/map">Code</a>.</p>
     </section>

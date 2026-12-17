@@ -8,6 +8,27 @@ import { STATIONS } from './underway.js';
 
 const LAND = 'https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/land-50m.json';
 export const P = proj4('EPSG:4326', GRID.proj);
+
+// Inverse for building images, per pixel: on this south polar stereographic
+// grid (lon_0 0) longitude is atan2(x, y) and latitude depends only on the
+// distance from the pole, tabulated every km (within 1e-7 degree of proj4).
+const RHO_STEP = 1000, RHO_N = 9500;
+const RHO_LAT = (() => {
+  const t = new Float64Array(RHO_N + 1);
+  for (let i = 0; i <= RHO_N; i++) t[i] = P.inverse([0, i * RHO_STEP])[1];
+  return t;
+})();
+export function lonlatOf(x, y) {
+  const r = Math.hypot(x, y) / RHO_STEP;
+  const i = Math.min(RHO_N - 1, Math.floor(r)), f = r - i;
+  return [Math.atan2(x, y) * (180 / Math.PI), RHO_LAT[i] + f * (RHO_LAT[i + 1] - RHO_LAT[i])];
+}
+
+// Sea surface temperature image: 8 km cells out to 35 degrees S.
+export const SST_GRID = (() => {
+  const res = 8000, half = Math.ceil(P.forward([0, -35])[1] / res) * res;
+  return { res, half, n: (2 * half) / res };
+})();
 export const fwd = (lon, lat) => P.forward([lon, lat]);
 export const inv = (x, y) => P.inverse([x, y]);
 
@@ -48,12 +69,15 @@ export class Map2D {
     this.iceCanvas.width = GRID.nx;
     this.iceCanvas.height = GRID.ny;
     this.ice = null;
+    this.sstCanvas = document.createElement('canvas');
+    this.sstCanvas.width = this.sstCanvas.height = SST_GRID.n;
+    this.sst = null;
     this.track = [];
     this.trackVar = null;
     this.range = [0, 1];
     this.ship = null;
     this.marker = null;
-    this.layers = { ice: true, track: true, graticule: true, stations: true };
+    this.layers = { ice: true, sst: true, track: true, graticule: true, stations: true };
     this.grat = graticule();
     this.stations = STATIONS.map((s) => ({ ...s, xy: fwd(s.lon, s.lat) }));
     this.land = null;
@@ -125,6 +149,28 @@ export class Map2D {
     this.redraw();
   }
 
+  // sst: { sample(lon, lat) -> degrees C or NaN, lut, lo, hi } or null
+  setSst(sst) {
+    this.sst = sst;
+    if (sst) {
+      const { n, res, half } = SST_GRID;
+      const img = new ImageData(n, n);
+      const px = new Uint32Array(img.data.buffer);
+      const { lut, lo, hi, sample } = sst;
+      const k = (lut.length - 1) / (hi - lo);
+      for (let j = 0; j < n; j++) {
+        const y = half - (j + 0.5) * res;
+        for (let i = 0; i < n; i++) {
+          const [lon, lat] = lonlatOf(-half + (i + 0.5) * res, y);
+          const v = sample(lon, lat);
+          if (v === v) px[j * n + i] = lut[Math.max(0, Math.min(lut.length - 1, Math.round((v - lo) * k)))];
+        }
+      }
+      this.sstCanvas.getContext('2d').putImageData(img, 0, 0);
+    }
+    this.redraw();
+  }
+
   setTrack(points, varDef, range) {
     this.track = points.map((p) => ({ ...p, xy: fwd(p.lon, p.lat) }));
     this.trackVar = varDef;
@@ -148,6 +194,13 @@ export class Map2D {
     ctx.fillStyle = OCEAN;
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
 
+    if (this.layers.sst && this.sst) {
+      const { half, n, res } = SST_GRID;
+      const [sx, sy] = this.toScreen(-half, half);
+      const w = (n * res) / v.mpp;
+      ctx.imageSmoothingEnabled = v.mpp > res * 0.6;
+      ctx.drawImage(this.sstCanvas, sx * dpr, sy * dpr, w * dpr, w * dpr);
+    }
     if (this.layers.ice && this.ice) {
       const [sx, sy] = this.toScreen(GRID.xmin, GRID.ymax);
       const w = (GRID.nx * GRID.res) / v.mpp, h = (GRID.ny * GRID.res) / v.mpp;
@@ -197,19 +250,22 @@ export class Map2D {
     const { ctx } = this;
     const pts = this.track;
     if (pts.length < 2) return;
-    ctx.lineWidth = 2.5;
+    // over the SST field (same scale as a temperature track) the line needs a
+    // heavier casing: where ship and MUR agree, the fill matches the field
+    const over = this.layers.sst && this.sst;
+    const w = over ? 3.5 : 2.5;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    // halo for contrast over ice
-    ctx.strokeStyle = 'rgba(11,11,11,0.65)';
-    ctx.lineWidth = 4.5;
+    // halo for contrast over ice and SST
+    ctx.strokeStyle = over ? 'rgba(11,11,11,0.9)' : 'rgba(11,11,11,0.65)';
+    ctx.lineWidth = w + (over ? 3.5 : 2);
     ctx.beginPath();
     for (let i = 0; i < pts.length; i++) {
       const [sx, sy] = this.toScreen(...pts[i].xy);
       if (i && pts[i].t - pts[i - 1].t < 3 * 3600e3) ctx.lineTo(sx, sy); else ctx.moveTo(sx, sy);
     }
     ctx.stroke();
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = w;
     const key = this.trackVar?.key;
     let prev = null, open = false;
     for (let i = 1; i < pts.length; i++) {
@@ -288,7 +344,11 @@ export class Map2D {
   probe(sx, sy) {
     const [x, y] = this.toMap(sx, sy);
     const [lon, lat] = inv(x, y);
-    const out = { lon, lat, ice: null, point: null };
+    const out = { lon, lat, ice: null, sst: null, point: null };
+    if (this.sst && this.layers.sst) {
+      const v = this.sst.sample(lon, lat);
+      if (v === v) out.sst = v;
+    }
     if (this.ice) {
       const c = Math.floor((x - GRID.xmin) / GRID.res), r = Math.floor((GRID.ymax - y) / GRID.res);
       if (c >= 0 && c < GRID.nx && r >= 0 && r < GRID.ny) {
@@ -356,6 +416,7 @@ export class Map2D {
     const q = this.probe(sx, sy);
     const lines = [`<b>${fmtLat(q.lat)} ${fmtLon(q.lon)}</b>`];
     if (q.ice !== null) lines.push(`sea ice ${q.ice}`);
+    if (q.sst !== null) lines.push(`MUR sea surface ${q.sst.toFixed(2)} °C`);
     if (q.point) {
       lines.push(`<span class="dim">${fmtTime(q.point.t)}</span>`);
       const k = this.trackVar;

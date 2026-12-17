@@ -60,6 +60,17 @@ export function valueColor(x, lo, hi, gamma = 1) {
   if (x === null || Number.isNaN(x)) return null;
   return VALUE_RAMP[Math.round(rampPos(x, lo, hi, gamma) * 255)];
 }
+// packed RGBA (little-endian, as ImageData's Uint32 view) for values on a scale:
+// lut[i] for x = lo + i / (n - 1) * (hi - lo), clamped at the ends
+export function valueLut(lo, hi, gamma = 1, n = 1024) {
+  const lut = new Uint32Array(n);
+  for (let i = 0; i < n; i++) {
+    const [r, g, b] = VALUE_RAMP[Math.round(rampPos(lo + (i / (n - 1)) * (hi - lo), lo, hi, gamma) * 255)];
+    lut[i] = (255 << 24) | (b << 16) | (g << 8) | r;
+  }
+  return lut;
+}
+
 // legend ticks [{ label, pos }] for a scale
 export function scaleTicks(lo, hi, gamma = 1, ticks = null) {
   const vals = ticks ?? [lo, (lo + hi) / 2, hi];
@@ -76,7 +87,8 @@ export function elevationColor(z) {
 }
 
 // Categorical series, dark-surface steps of the validated default palette, fixed order.
-export const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05'];
+// categorical slots 1 to 5 (dark steps): ship, MUR, BRAN years
+export const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b'];
 
 // chart and page chrome (dark)
 export const INK = { primary: '#efefef', secondary: '#9c9c9c', grid: '#303030', axis: '#474747', surface: '#191919' };
