@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nuyina: sea ice, ocean and underway</title>
+<link rel="stylesheet" href="app.css">
+<script type="importmap">
+{
+  "imports": {
+    "hyparquet": "https://cdn.jsdelivr.net/npm/hyparquet@1.35.2/+esm",
+    "hyparquet-compressors": "https://cdn.jsdelivr.net/npm/hyparquet-compressors@1.1.5/+esm",
+    "fflate": "https://cdn.jsdelivr.net/npm/fflate@0.8.4/+esm",
+    "geotiff": "https://cdn.jsdelivr.net/npm/geotiff@2.1.3/+esm",
+    "proj4": "https://cdn.jsdelivr.net/npm/proj4@2.23.0/+esm",
+    "topojson-client": "https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/+esm",
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><a href="../">Nuyina</a> <span>sea ice · ocean · underway</span></div>
+  <nav class="modes" role="tablist">
+    <button data-mode="2d" role="tab" aria-selected="true">Map</button>
+    <button data-mode="3d" role="tab" aria-selected="false">3D</button>
+  </nav>
+  <label class="field">Voyage <select id="voyage"><option>loading…</option></select></label>
+  <div class="dates">
+    <button id="prev" title="previous day (←)">◀</button>
+    <input type="date" id="date">
+    <button id="next" title="next day (→)">▶</button>
+    <button id="latest" title="latest sea ice">Latest</button>
+    <input type="range" id="slider" min="0" max="1" step="1" aria-label="day within the voyage">
+  </div>
+  <div class="live" id="live">connecting to the underway feed…</div>
+</header>
+
+<main>
+  <section id="view2d" class="view">
+    <canvas></canvas>
+    <div class="tip" hidden></div>
+    <div class="mapbtns">
+      <button id="fit" title="fit the voyage">Fit voyage</button>
+      <button id="follow" title="centre on the ship">Ship</button>
+    </div>
+  </section>
+  <section id="view3d" class="view" hidden>
+    <div class="tip" hidden></div>
+    <div class="help3d">drag to orbit · right-drag to pan · scroll to zoom</div>
+  </section>
+
+  <aside id="panel">
+    <section>
+      <h2>Sea ice concentration <label class="tog"><input type="checkbox" id="lay-ice" checked> show</label></h2>
+      <div class="legend"><div class="bar" id="ice-bar"></div><div class="ticks"><span>15%</span><span>50%</span><span>100%</span></div></div>
+      <p class="prov" id="ice-prov">…</p>
+    </section>
+
+    <section>
+      <h2>Track <label class="tog"><input type="checkbox" id="lay-track" checked> show</label></h2>
+      <label class="field block">Colour by <select id="var"></select></label>
+      <div class="legend" id="var-legend"><div class="bar" id="var-bar"></div><div class="ticks abs" id="var-ticks"></div><div class="scale-note" id="var-note"></div></div>
+      <p class="prov" id="track-prov">…</p>
+    </section>
+
+    <section class="only3d" hidden>
+      <h2>Ocean below the track</h2>
+      <p class="note">Bluelink ReANalysis (BRAN2023) potential temperature on the same calendar day in an earlier year, sampled along the track to the sea floor. Isotherms at −1, 0, 1, 2, 3, 4, 6, 8, 10, 12 and 15 °C.</p>
+      <div class="years" id="years"></div>
+      <label class="field block">Vertical exaggeration <input type="range" id="exag" min="10" max="300" value="120"> <span id="exag-v">120×</span></label>
+      <label class="tog"><input type="checkbox" id="lay-curtain" checked> section</label>
+      <label class="tog"><input type="checkbox" id="lay-drape" checked> sea ice on the surface</label>
+      <label class="tog"><input type="checkbox" id="lay-bathy" checked> sea floor</label>
+      <p class="prov" id="ocean-prov"></p>
+    </section>
+
+    <section class="only2d">
+      <h2>Layers</h2>
+      <label class="tog"><input type="checkbox" id="lay-grat" checked> graticule</label>
+      <label class="tog"><input type="checkbox" id="lay-stations" checked> stations</label>
+    </section>
+
+    <section class="sources">
+      <h2>Sources</h2>
+      <ul>
+        <li>Sea ice: University of Bremen <a href="https://seaice.uni-bremen.de/sea-ice-concentration/amsre-amsr2/">ASI AMSR2 v5.4</a> (Spreen et al. 2008), via its <a href="https://data.source.coop/ausantarctic/ausantarctic-scratch/seaice/asi-amsr2-v5.4-daily-south/stac/collection.json">source.coop index</a></li>
+        <li>Track: <a href="https://data.aad.gov.au/geoserver/ows?service=WFS&amp;version=2.0.0&amp;request=GetCapabilities">AAD underway WFS</a>, live</li>
+        <li>Ocean: <a href="https://research.csiro.au/bluelink/">Bluelink BRAN2023</a> (CSIRO, Bureau of Meteorology, Defence) at NCI, via its <a href="https://data.source.coop/ausantarctic/ausantarctic-scratch/bluelink/bluelink-daily-temp/stac/collection.json">source.coop index</a></li>
+        <li>Sea floor: <a href="https://www.gebco.net/">GEBCO 2025</a>, via its <a href="https://data.source.coop/ausantarctic/gebco/virtual/gebco-2025/stac/collection.json">source.coop index</a>; not for navigation</li>
+      </ul>
+      <p class="note">Science-dev work, not an official Australian Antarctic Division product. <a href="https://github.com/mdsumner/nuyina-underway/tree/main/docs/map">Code</a>.</p>
+    </section>
+  </aside>
+</main>
+
+<section id="chart" class="only3d" hidden>
+  <div class="chart-head">
+    <h2>Sea surface temperature along the track</h2>
+    <div class="chart-legend" id="chart-legend"></div>
+    <button id="chart-csv" title="download the plotted values as CSV">CSV</button>
+  </div>
+  <div id="chart-body"></div>
+</section>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

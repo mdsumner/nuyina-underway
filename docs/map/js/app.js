@@ -1,0 +1,338 @@
+import { SeaIce, dayOf, isoDay, ASI_STORE } from './seaice.js';
+import * as uw from './underway.js';
+import { Map2D, fmtLat, fmtLon, fmtTime, fwd } from './map2d.js';
+import { ICE_GRADIENT, VALUE_GRADIENT, scaleTicks } from './colors.js';
+
+const $ = (id) => document.getElementById(id);
+const qs = new URLSearchParams(location.search);
+const DAY = 86400e3;
+
+const S = {
+  mode: qs.get('mode') === '3d' ? '3d' : '2d',
+  seaice: null,
+  voyages: [],
+  voyage: null,
+  track: [],
+  ship: null,
+  day: null,
+  field: null,
+  varKey: qs.get('var') ?? 'sea_water_temperature',
+  range: [0, 1],
+  scene: null,
+};
+
+const map = new Map2D($('view2d'));
+window.nuyinaMap = S; // for the console
+$('ice-bar').style.background = ICE_GRADIENT;
+$('var-bar').style.background = VALUE_GRADIENT;
+
+// ---------- helpers ----------
+function quantile(xs, q) {
+  if (!xs.length) return null;
+  const s = xs.slice().sort((a, b) => a - b);
+  const i = (s.length - 1) * q, lo = Math.floor(i), hi = Math.ceil(i);
+  return s[lo] + (s[hi] - s[lo]) * (i - lo);
+}
+const varDef = () => uw.VARS.find((v) => v.key === S.varKey) || null;
+const ago = (t) => {
+  const m = Math.round((Date.now() - t) / 60000);
+  return m < 90 ? `${m} min ago` : m < 48 * 60 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
+};
+function setUrl() {
+  const p = new URLSearchParams();
+  if (S.mode !== '2d') p.set('mode', S.mode);
+  if (S.voyage) p.set('voyage', S.voyage.code);
+  if (S.day !== null) p.set('date', isoDay(S.day));
+  if (S.varKey !== 'sea_water_temperature') p.set('var', S.varKey);
+  if (S.scene?.year) p.set('year', S.scene.year);
+  history.replaceState(null, '', '?' + p.toString());
+}
+const isCurrent = (v) => v && S.ship && v.code === S.ship.code;
+
+// ---------- live ship ----------
+function showLive() {
+  const p = S.ship;
+  if (!p) return;
+  const stale = Date.now() - p.t > 30 * 60e3;
+  const kind = uw.codeKind(p.code);
+  const what = kind === 'voyage' ? `on ${uw.codeLabel(p.code)}` : kind === 'port' ? 'in port' : uw.codeLabel(p.code);
+  $('live').innerHTML = `<span class="dot"></span><b>Nuyina</b> ${fmtLat(p.lat)} ${fmtLon(p.lon)} · ` +
+    `${fmtTime(p.t)} <span class="${stale ? 'stale' : ''}">(${ago(p.t)})</span> · ${what}`;
+}
+
+async function pollShip() {
+  try {
+    const p = await uw.latest();
+    if (!p) return;
+    const prev = S.ship;
+    S.ship = p;
+    map.setShip(p);
+    S.scene?.setShip(p);
+    showLive();
+    // the current voyage grows: fetch what is new since the last point
+    if (prev && isCurrent(S.voyage) && S.track.length) {
+      const last = S.track[S.track.length - 1].t;
+      if (p.t - last > 9 * 60e3) {
+        const more = (await uw.track({ start: last + 1000, code: p.code })).filter((q) => q.t > last);
+        if (more.length) { S.track.push(...more); applyTrack(false); }
+      }
+    }
+  } catch (e) {
+    $('live').textContent = 'underway feed unavailable: ' + e.message;
+  }
+}
+
+// ---------- voyages ----------
+function fillVoyages() {
+  const sel = $('voyage');
+  sel.innerHTML = '';
+  const cur = S.ship?.code;
+  const list = S.voyages.filter((v) => v.kind === 'voyage' || v.code === cur);
+  for (const v of list) {
+    const o = document.createElement('option');
+    o.value = v.code;
+    const where = v.stations.length ? ' · ' + v.stations.join(', ') : '';
+    const when = new Date(v.start).toISOString().slice(0, 10);
+    o.textContent = `${v.code === cur ? 'Now: ' : ''}${v.label}${where} (${when})`;
+    sel.appendChild(o);
+  }
+  if (S.voyage) sel.value = S.voyage.code;
+}
+
+async function loadVoyages() {
+  const seed = await (await fetch('voyages.json')).json();
+  S.voyages = seed.list;
+  // the current run may be newer than the seed
+  const cur = S.ship?.code;
+  if (cur && !S.voyages.some((v) => v.code === cur)) {
+    const start = (await uw.codeStart(cur)) ?? S.ship.t;
+    S.voyages.unshift({ code: cur, kind: uw.codeKind(cur), label: uw.codeLabel(cur), start, end: S.ship.t, stations: [] });
+  }
+  fillVoyages();
+  // top up from the WFS in the background (rows newer than the seed only)
+  uw.voyages(seed).then((list) => {
+    const known = new Set(list.map((v) => v.code));
+    S.voyages = [...list, ...S.voyages.filter((v) => !known.has(v.code))].sort((a, b) => b.start - a.start);
+    fillVoyages();
+  }).catch(() => {});
+}
+
+function pickDefaultVoyage() {
+  const want = qs.get('voyage');
+  const byCode = (c) => S.voyages.find((v) => v.code === c);
+  if (want && byCode(want)) return byCode(want);
+  if (S.ship && uw.codeKind(S.ship.code) === 'voyage' && byCode(S.ship.code)) return byCode(S.ship.code);
+  return S.voyages.find((v) => v.kind === 'voyage');
+}
+
+async function selectVoyage(v, { keepDay = false } = {}) {
+  S.voyage = v;
+  $('voyage').value = v.code;
+  $('track-prov').textContent = `loading ${v.label}…`;
+  const live = isCurrent(v);
+  const end = live ? Date.now() + 3600e3 : v.end + 12 * 3600e3;
+  try {
+    S.track = await uw.track({ start: v.start - 12 * 3600e3, end, code: v.code });
+  } catch (e) {
+    $('track-prov').innerHTML = `<span class="warn">track unavailable: ${e.message}</span>`;
+    S.track = [];
+  }
+  // default day: the latest ice for a voyage under way, else the day it was furthest south
+  if (!keepDay && S.seaice) {
+    let day;
+    if (live || !S.track.length) day = S.seaice.last;
+    else day = dayOf(new Date(S.track.reduce((a, b) => (b.lat < a.lat ? b : a)).t));
+    S.day = S.seaice.available(Math.min(Math.max(day, S.seaice.first), S.seaice.last));
+  }
+  applyTrack(true);
+  if (S.day !== null) await setDay(S.day);
+  setUrl();
+}
+
+function applyTrack(fit) {
+  const vd = varDef();
+  const vals = vd ? S.track.map((p) => p.v[vd.key]).filter((x) => x !== null) : [];
+  S.range = vd?.domain ?? (vals.length ? [quantile(vals, 0.02), quantile(vals, 0.98)] : [0, 1]);
+  if (S.range[1] - S.range[0] < 1e-6) S.range[1] = S.range[0] + 1;
+  map.setTrack(S.track, vd, S.range);
+  const v = S.voyage;
+  $('var-legend').hidden = !vd;
+  if (vd) {
+    $('var-ticks').innerHTML = scaleTicks(S.range[0], S.range[1], vd.gamma ?? 1, vd.ticks)
+      .map((t) => `<span class="${t.pos < 0.03 ? 'lo' : t.pos > 0.97 ? 'hi' : ''}" style="left:${(t.pos * 100).toFixed(1)}%">${t.label}</span>`).join('');
+    $('var-note').textContent = vd.domain
+      ? `${vd.unit}, fixed scale stretched toward cold water (as the 3D section)`
+      : `${vd.unit}, 2nd to 98th percentile of this voyage`;
+  }
+  if (S.track.length) {
+    const a = S.track[0], b = S.track[S.track.length - 1];
+    const n = vd ? vals.length : S.track.length;
+    $('track-prov').innerHTML = `<b>${v.label}</b> ${fmtTime(a.t).slice(0, 10)} to ${fmtTime(b.t).slice(0, 10)}` +
+      (isCurrent(v) ? ' (live)' : '') + ` · ${S.track.length} positions every 10 min` +
+      (vd ? ` · ${n} with ${vd.label.toLowerCase()}` : '');
+  } else {
+    $('track-prov').textContent = 'no positions for this voyage';
+  }
+  if (fit) {
+    const xys = S.track.map((p) => fwd(p.lon, p.lat));
+    if (S.ship && isCurrent(v)) xys.push(fwd(S.ship.lon, S.ship.lat));
+    map.fit(xys.length ? xys : [fwd(147.3, -42.9), fwd(110.5, -66.3)]);
+  }
+  S.scene?.setTrack(S.track, vd, S.range);
+}
+
+// ---------- sea ice day ----------
+function sliderBounds() {
+  const v = S.voyage, si = S.seaice;
+  if (!v || !si) return [0, 1];
+  const lo = Math.max(si.first, dayOf(new Date(v.start)));
+  const hi = Math.min(si.last, isCurrent(v) ? si.last : dayOf(new Date(v.end)));
+  return [lo, Math.max(lo, hi)];
+}
+function updateSlider() {
+  const [lo, hi] = sliderBounds();
+  const sl = $('slider');
+  sl.min = lo; sl.max = hi;
+  sl.value = Math.min(hi, Math.max(lo, S.day ?? hi));
+  $('date').value = S.day !== null ? isoDay(S.day) : '';
+  if (S.seaice) {
+    $('date').min = isoDay(S.seaice.first);
+    $('date').max = isoDay(S.seaice.last);
+    $('next').disabled = S.day >= S.seaice.last;
+    $('latest').disabled = S.day === S.seaice.last;
+  }
+}
+function updateMarker() {
+  if (S.day === null || !S.track.length) { map.setMarker(null); return; }
+  const noon = S.day * DAY + DAY / 2;
+  const a = S.track[0].t, b = S.track[S.track.length - 1].t;
+  if (noon < a - DAY / 2 || noon > b + DAY / 2) { map.setMarker(null); return; }
+  const p = S.track.reduce((best, q) => (Math.abs(q.t - noon) < Math.abs(best.t - noon) ? q : best));
+  map.setMarker(p);
+}
+
+let dayToken = 0;
+async function setDay(day) {
+  const si = S.seaice;
+  if (!si) return;
+  day = si.available(Math.min(Math.max(day, si.first), si.last));
+  const changed = day !== S.day || !S.field || S.field.day !== day;
+  S.day = day;
+  updateSlider();
+  updateMarker();
+  setUrl();
+  S.scene?.setDay();
+  if (!changed) return;
+  const token = ++dayToken;
+  const prov = $('ice-prov');
+  const src = si.source(day);
+  prov.innerHTML = `reading <b>${isoDay(day)}</b> ${src === 'index' ? 'from the index' : 'from Bremen'}…<div class="progress"><div></div></div>`;
+  const bar = prov.querySelector('.progress div');
+  try {
+    const f = await si.field(day, { onProgress: (p) => { if (bar) bar.style.width = `${Math.round((100 * p.bytes) / p.total)}%`; } });
+    if (token !== dayToken) return;
+    S.field = f;
+    map.setIce(f);
+    S.scene?.setIce(f);
+    const end = isoDay(si.indexEnd);
+    const file = `<a href="${f.url.replace(/^.*\?url=/, '')}">file</a>`;
+    prov.innerHTML = f.source === 'index'
+      ? `<b>${isoDay(day)}</b>, read through the <a href="${ASI_STORE}stac/collection.json">source.coop index</a> (byte ranges of Bremen's ${file}). Index to ${end}; latest at Bremen ${isoDay(si.last)}.`
+      : `<b>${isoDay(day)}</b>, newer than the index (to ${end}): read from Bremen's GeoTIFF ${file} directly. Latest at Bremen ${isoDay(si.last)}.`;
+  } catch (e) {
+    if (token !== dayToken) return;
+    prov.innerHTML = `<span class="warn">${isoDay(day)}: ${e.message}</span>`;
+  }
+}
+
+// ---------- controls ----------
+function fillVars() {
+  const sel = $('var');
+  sel.innerHTML = '<option value="">none (plain line)</option>' +
+    uw.VARS.map((v) => `<option value="${v.key}">${v.label} (${v.unit})</option>`).join('');
+  sel.value = S.varKey;
+}
+fillVars();
+
+$('voyage').addEventListener('change', (e) => {
+  const v = S.voyages.find((x) => x.code === e.target.value);
+  if (v) selectVoyage(v);
+});
+$('var').addEventListener('change', (e) => { S.varKey = e.target.value; applyTrack(false); setUrl(); });
+$('prev').addEventListener('click', () => setDay(S.day - 1));
+$('next').addEventListener('click', () => setDay(S.day + 1));
+$('latest').addEventListener('click', () => setDay(S.seaice.last));
+$('date').addEventListener('change', (e) => { if (e.target.value) setDay(dayOf(new Date(e.target.value + 'T00:00:00Z'))); });
+let slideTimer = 0;
+$('slider').addEventListener('input', (e) => {
+  const d = Number(e.target.value);
+  $('date').value = isoDay(d);
+  clearTimeout(slideTimer);
+  slideTimer = setTimeout(() => setDay(d), 250);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest('input, select, textarea')) return;
+  if (e.key === 'ArrowLeft') setDay(S.day - 1);
+  if (e.key === 'ArrowRight') setDay(S.day + 1);
+});
+$('fit').addEventListener('click', () => applyTrack(true));
+$('follow').addEventListener('click', () => { if (S.ship) { const [x, y] = fwd(S.ship.lon, S.ship.lat); map.centerOn(x, y); } });
+for (const [id, key] of [['lay-ice', 'ice'], ['lay-track', 'track'], ['lay-grat', 'graticule'], ['lay-stations', 'stations']]) {
+  $(id).addEventListener('change', (e) => { map.setLayers({ [key]: e.target.checked }); S.scene?.setLayers({ [key]: e.target.checked }); });
+}
+
+// ---------- modes ----------
+async function setMode(mode) {
+  S.mode = mode;
+  document.querySelectorAll('.modes button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.mode === mode)));
+  $('view2d').hidden = mode !== '2d';
+  $('view3d').hidden = mode !== '3d';
+  document.querySelectorAll('.only3d').forEach((el) => { el.hidden = mode !== '3d'; });
+  document.querySelectorAll('.only2d').forEach((el) => { el.hidden = mode !== '2d'; });
+  if (mode === '2d') map.resize();
+  if (mode === '3d') {
+    if (!S.scene) {
+      try {
+        const { Scene3D } = await import('./scene3d.js');
+        S.scene = new Scene3D($('view3d'), { year: Number(qs.get('year')) || null, onYear: setUrl, getDay: () => S.day });
+      } catch (e) {
+        $('view3d').querySelector('.help3d').textContent = `3D needs WebGL, which this browser could not start (${e.message}).`;
+        setUrl();
+        return;
+      }
+    }
+    S.scene.activate({ track: S.track, varDef: varDef(), range: S.range, ship: S.ship, field: S.field });
+  } else {
+    S.scene?.deactivate();
+  }
+  setUrl();
+}
+document.querySelectorAll('.modes button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+
+// ---------- start ----------
+async function start() {
+  const iceP = SeaIce.open().then(async (si) => {
+    S.seaice = si;
+    await si.probeUpstream();
+    return si;
+  });
+  await pollShip();
+  try { await loadVoyages(); } catch (e) { $('track-prov').textContent = 'voyage list unavailable: ' + e.message; }
+  try { await iceP; } catch (e) { $('ice-prov').innerHTML = `<span class="warn">sea ice index unavailable: ${e.message}</span>`; }
+  const v = pickDefaultVoyage();
+  const want = qs.get('date');
+  if (want && S.seaice) S.day = S.seaice.available(dayOf(new Date(want + 'T00:00:00Z')));
+  if (v) await selectVoyage(v, { keepDay: !!want });
+  if (S.mode === '3d') setMode('3d');
+  setInterval(pollShip, 2 * 60e3);
+  setInterval(showLive, 30e3);
+  // new sea ice appears once a day: look every 30 minutes, follow it if on the latest day
+  setInterval(async () => {
+    const si = S.seaice;
+    if (!si) return;
+    const was = si.last;
+    await si.probeUpstream();
+    if (si.last > was) { if (S.day === was) setDay(si.last); else updateSlider(); }
+  }, 30 * 60e3);
+}
+start();

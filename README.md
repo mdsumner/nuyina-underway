@@ -146,9 +146,12 @@ The landing page for everything Nuyina underway is
   package to read the data up to minutes-recent (Parquet cache plus live WFS).
   Its `envdata/` holds the satellite environmental-data extraction, folded in
   from nuyina.envdata.
-- [mdsumner/seaice.map](https://github.com/mdsumner/seaice.map): targets
-  pipeline rendering the sea ice and vessel map to Pawsey object storage
-  (bucket nuyina.map).
+- `docs/map/` here: sea ice, ocean and track, 2D and 3D, at
+  <https://mdsumner.github.io/nuyina-underway/map/>. A static page that reads
+  the source.coop indexes (raad.virtualize) and the live WFS in the browser;
+  see `docs/map/README.md`. It replaces
+  [mdsumner/seaice.map](https://github.com/mdsumner/seaice.map), the targets
+  pipeline that rendered sea ice PNGs to Pawsey object storage.
 
 Archived and folded: nuyina-proximal (now `docs/proximal/` in
 nuyina-underway), nuyina.envdata (now `envdata/` in nuyina.underway).

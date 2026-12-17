@@ -1,0 +1,662 @@
+// 3D view: GEBCO sea floor, the day's sea ice on the surface, the track, and a
+// BRAN temperature section hanging below the track for the same calendar day
+// in an earlier year. Scene units are km in EPSG:3976 about the region centre:
+// X east-ish (projected x), Z = -projected y, Y up (depth scaled by the exaggeration).
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { Line2 } from 'three/addons/lines/Line2.js';
+import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { fwd, inv, fmtLat, fmtLon, fmtTime } from './map2d.js';
+import { GRID, isoDay, dateOf } from './seaice.js';
+import { ICE_LUT, valueColor, elevationColor, hex, SERIES, VALUE_GRADIENT, scaleTicks } from './colors.js';
+import { Bran, BRAN_STORE } from './bran.js';
+import { elevations, GEBCO_STORE } from './bathy.js';
+import { STATIONS, VARS, haversineKm } from './underway.js';
+import { LineChart } from './chart.js';
+
+const $ = (id) => document.getElementById(id);
+const SST = 'sea_water_temperature';
+// the section shares the track's sea water temperature scale
+const TEMP = VARS.find((v) => v.key === 'sea_water_temperature');
+const TEMP_DOMAIN = TEMP.domain;
+const NO_VALUE = '#5c5c5c';
+const ISOTHERMS = [-1, 0, 1, 2, 3, 4, 6, 8, 10, 12, 15];
+const SHIP = '#ff5a6e';
+
+const linear = (rgb) => new THREE.Color().setRGB(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, THREE.SRGBColorSpace);
+
+// even steps along the track, carrying time and the nearest underway values
+function resample(track, stepKm = 10, maxN = 700) {
+  if (track.length < 2) return [];
+  const d = [0];
+  for (let i = 1; i < track.length; i++) d.push(d[i - 1] + haversineKm(track[i - 1], track[i]));
+  const total = d[d.length - 1];
+  const step = Math.max(stepKm, total / maxN);
+  const out = [];
+  let j = 0;
+  for (let s = 0; s <= total + 1e-6; s += step) {
+    while (j < d.length - 2 && d[j + 1] < s) j++;
+    const a = track[j], b = track[j + 1];
+    const f = d[j + 1] > d[j] ? Math.min(1, (s - d[j]) / (d[j + 1] - d[j])) : 0;
+    let dl = b.lon - a.lon;
+    if (dl > 180) dl -= 360;
+    if (dl < -180) dl += 360;
+    const near = f < 0.5 ? a : b;
+    out.push({ km: s, lon: a.lon + dl * f, lat: a.lat + (b.lat - a.lat) * f, t: a.t + (b.t - a.t) * f, v: near.v });
+  }
+  return out;
+}
+
+// Contour segments of a grid (values[k * n + i]) at level c, in grid index
+// coordinates [i, k]; cells with a missing corner are skipped.
+function contour(values, n, nl, c) {
+  const segs = [];
+  const at = (i, k) => values[k * n + i];
+  for (let k = 0; k < nl - 1; k++) for (let i = 0; i < n - 1; i++) {
+    const v = [at(i, k), at(i + 1, k), at(i + 1, k + 1), at(i, k + 1)];
+    if (!v.every(Number.isFinite)) continue;
+    const corners = [[i, k], [i + 1, k], [i + 1, k + 1], [i, k + 1]];
+    const pts = [];
+    for (let e = 0; e < 4; e++) {
+      const a = v[e], b = v[(e + 1) % 4];
+      if ((a < c) !== (b < c)) {
+        const f = (c - a) / (b - a), p = corners[e], q = corners[(e + 1) % 4];
+        pts.push([p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f]);
+      }
+    }
+    if (pts.length === 2) segs.push(pts);
+    else if (pts.length === 4) segs.push([pts[0], pts[1]], [pts[2], pts[3]]);
+  }
+  return segs;
+}
+
+// the same month and day in another year (29 Feb -> 28 Feb)
+function sameDay(day, year) {
+  const d = dateOf(day);
+  let md = [d.getUTCMonth(), d.getUTCDate()];
+  if (md[0] === 1 && md[1] === 29) md = [1, 28];
+  return Math.floor(Date.UTC(year, md[0], md[1]) / 86400000);
+}
+
+export class Scene3D {
+  constructor(el, { year = null, onYear, getDay } = {}) {
+    this.el = el;
+    this.onYear = onYear;
+    this.getDay = getDay;
+    this.wantYear = year;
+    this.year = null;
+    this.exag = Number($('exag').value);
+    this.layers = { ice: true, track: true, stations: true, curtain: true, drape: true, bathy: true };
+
+    const r = (this.renderer = new THREE.WebGLRenderer({ antialias: true }));
+    r.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    el.prepend(r.domElement);
+    this.labels = new CSS2DRenderer();
+    Object.assign(this.labels.domElement.style, { position: 'absolute', top: '0', left: '0', pointerEvents: 'none' });
+    el.appendChild(this.labels.domElement);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color('#0b1016');
+    this.camera = new THREE.PerspectiveCamera(35, 1, 1, 200000);
+    this.controls = new OrbitControls(this.camera, r.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.12;
+    this.controls.maxPolarAngle = Math.PI * 0.85;
+    this.scene.add(new THREE.HemisphereLight(0xdde6ee, 0x1a2430, 1.4));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.8);
+    sun.position.set(-1, 2, -0.6);
+    this.scene.add(sun);
+    this.world = new THREE.Group();
+    this.scene.add(this.world);
+
+    this.lineMat = new LineMaterial({ vertexColors: true, linewidth: 3, worldUnits: false });
+    this.chart = new LineChart($('chart-body'));
+    this.branP = Bran.open();
+    this.cache = new Map(); // `${day}|${trackKey}|${points}|${levels}` -> section promise
+
+    this.bindUi();
+    new ResizeObserver(() => this.resize()).observe(el);
+    this.loop = this.loop.bind(this);
+  }
+
+  get day() { return this.getDay(); }
+
+  // ---------- lifecycle ----------
+  activate({ track, varDef, range, ship, field }) {
+    this.active = true;
+    this.ship = ship;
+    this.field = field;
+    this.resize();
+    this.setTrack(track, varDef, range);
+    requestAnimationFrame(this.loop);
+  }
+
+  deactivate() { this.active = false; this.tipEl().hidden = true; }
+
+  loop() {
+    if (!this.active) return;
+    requestAnimationFrame(this.loop);
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+    this.labels.render(this.scene, this.camera);
+  }
+
+  resize() {
+    const w = this.el.clientWidth, h = this.el.clientHeight;
+    if (!w || !h) return;
+    this.renderer.setSize(w, h);
+    this.labels.setSize(w, h);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.lineMat.resolution.set(w, h);
+  }
+
+  tipEl() { return this.el.querySelector('.tip'); }
+
+  // ---------- inputs from the app ----------
+  setTrack(track, varDef, range) {
+    this.varDef = varDef;
+    this.range = varDef?.key === SST ? TEMP_DOMAIN : range;
+    this.track = track;
+    if (this.active) this.sync();
+  }
+
+  // Bring the scene up to date with the track, colouring, ice, ship and day,
+  // whatever changed while it was hidden: a new voyage rebuilds everything, a
+  // live voyage that grew past the region too; otherwise only what differs.
+  sync() {
+    const track = this.track || [];
+    const key = track.length ? `${track[0].t}|${track[0].code}` : '';
+    if (!this.built || key !== this.trackKey) {
+      this.trackKey = key;
+      this.trackLen = track.length;
+      this.build();
+      return;
+    }
+    if (track.length !== this.trackLen) {
+      const before = this.trackLen;
+      this.trackLen = track.length;
+      const g = this.region;
+      const outside = track.slice(before).some((p) => {
+        const [x, y] = fwd(p.lon, p.lat);
+        return x < g.x0 || x > g.x1 || y < g.y0 || y > g.y1;
+      });
+      if (outside) { this.build(); return; }
+      const pts = resample(track);
+      if (pts.length && pts[pts.length - 1].km - (this.pts[this.pts.length - 1]?.km ?? 0) > 100) {
+        this.pts = pts;
+        this.oceanDay = null;
+      }
+    }
+    this.buildTrack();
+    this.buildShip();
+    if (this.drapeField !== this.field) this.buildDrape();
+    if (this.day !== this.oceanDay) this.loadOcean();
+  }
+
+  setShip(p) { this.ship = p; if (this.active && this.built) this.buildShip(); }
+
+  setIce(field) {
+    this.field = field;
+    if (this.active && this.built) this.buildDrape();
+  }
+
+  // the app's day changed: the section follows once the choice settles
+  setDay() {
+    if (this.active && this.built && this.day !== this.oceanDay) {
+      clearTimeout(this._dayTimer);
+      this._dayTimer = setTimeout(() => this.loadOcean(), 400);
+    }
+  }
+
+  setLayers(l) {
+    Object.assign(this.layers, l);
+    this.applyVisibility();
+  }
+
+  applyVisibility() {
+    const L = this.layers;
+    if (this.terrain) this.terrain.visible = L.bathy;
+    if (this.drape) this.drape.visible = L.drape && L.ice;
+    if (this.trackLine) this.trackLine.visible = L.track;
+    if (this.curtain) this.curtain.visible = L.curtain;
+    if (this.stations) this.stations.visible = L.stations;
+  }
+
+  bindUi() {
+    $('exag').addEventListener('input', (e) => {
+      this.exag = Number(e.target.value);
+      $('exag-v').textContent = `${this.exag}×`;
+      for (const m of [this.terrain, this.curtain]) if (m) m.scale.y = this.exag;
+      this.placeStations();
+    });
+    for (const [id, key] of [['lay-curtain', 'curtain'], ['lay-drape', 'drape'], ['lay-bathy', 'bathy']]) {
+      $(id).addEventListener('change', (e) => this.setLayers({ [key]: e.target.checked }));
+    }
+    $('chart-csv').addEventListener('click', () => this.downloadCsv());
+    const c = this.renderer.domElement;
+    let down = null;
+    c.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; this.tipEl().hidden = true; });
+    c.addEventListener('pointerup', () => { down = null; });
+    c.addEventListener('pointermove', (e) => { if (!down) this.probe(e); });
+    c.addEventListener('pointerleave', () => { this.tipEl().hidden = true; });
+  }
+
+  // ---------- geometry ----------
+  toScene(lon, lat, y = 0) {
+    const [x, yy] = fwd(lon, lat);
+    return new THREE.Vector3((x - this.cx) / 1000, y, -(yy - this.cy) / 1000);
+  }
+
+  clear() {
+    for (const o of [...this.world.children]) {
+      this.world.remove(o);
+      o.traverse?.((n) => {
+        n.geometry?.dispose?.();
+        if (n.material && n.material !== this.lineMat) { n.material.map?.dispose?.(); n.material.dispose?.(); }
+        if (n.isCSS2DObject) n.element.remove();
+      });
+    }
+    this.terrain = this.drape = this.trackLine = this.curtain = this.shipObj = this.stations = null;
+  }
+
+  build() {
+    this.clear();
+    this.built = true;
+    this.pts = resample(this.track);
+    const xy = this.pts.map((p) => fwd(p.lon, p.lat));
+    if (!xy.length) xy.push(fwd(147.3, -42.9), fwd(110.5, -66.3));
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const [x, y] of xy) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    const half = Math.max(350e3, 0.58 * Math.max(x1 - x0, y1 - y0));
+    this.cx = (x0 + x1) / 2; this.cy = (y0 + y1) / 2;
+    const hx = Math.max(half * 0.6, 0.62 * (x1 - x0)), hy = Math.max(half * 0.6, 0.62 * (y1 - y0));
+    this.region = { x0: this.cx - hx, x1: this.cx + hx, y0: this.cy - hy, y1: this.cy + hy };
+
+    // camera from the south of the region (as the 2D map is drawn), looking down at 45 degrees
+    const R = Math.max(hx, hy) / 1000;
+    this.controls.target.set(0, -R * 0.08, 0);
+    this.camera.position.set(-R * 0.35, R * 0.95, R * 1.85);
+    this.camera.near = R / 200;
+    this.camera.far = R * 30;
+    this.camera.updateProjectionMatrix();
+    this.controls.update();
+
+    this.buildDrape();
+    this.buildTrack();
+    this.buildStations();
+    this.buildShip();
+    this.buildTerrain();
+    this.loadOcean();
+  }
+
+  async buildTerrain() {
+    const g = this.region;
+    const wkm = (g.x1 - g.x0) / 1000, hkm = (g.y1 - g.y0) / 1000;
+    const n = 320, step = Math.max(wkm, hkm) / n;
+    const nx = Math.round(wkm / step) + 1, ny = Math.round(hkm / step) + 1;
+    const lonlat = [];
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      lonlat.push(inv(g.x0 + (i / (nx - 1)) * (g.x1 - g.x0), g.y1 - (j / (ny - 1)) * (g.y1 - g.y0)));
+    }
+    const token = this.trackKey;
+    let res;
+    try {
+      res = await elevations(lonlat, step);
+    } catch (e) {
+      this.status(`sea floor unavailable: ${e.message}`);
+      return;
+    }
+    if (token !== this.trackKey) return;
+    this.gebcoLevel = res.level;
+    const pos = new Float32Array(nx * ny * 3), col = new Float32Array(nx * ny * 3);
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const k = j * nx + i, z = Number.isFinite(res.values[k]) ? res.values[k] : 0;
+      pos[3 * k] = (g.x0 - this.cx) / 1000 + (i / (nx - 1)) * wkm;
+      pos[3 * k + 1] = z / 1000;
+      pos[3 * k + 2] = -((g.y1 - this.cy) / 1000 - (j / (ny - 1)) * hkm);
+      const c = linear(elevationColor(z));
+      col[3 * k] = c.r; col[3 * k + 1] = c.g; col[3 * k + 2] = c.b;
+    }
+    const idx = [];
+    for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+      const a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 }));
+    mesh.scale.y = this.exag;
+    mesh.userData.kind = 'terrain';
+    this.terrain = mesh;
+    this.terrainGrid = { nx, ny, values: res.values };
+    this.world.add(mesh);
+    this.placeStations();
+    this.applyVisibility();
+  }
+
+  buildDrape() {
+    if (this.drape) { this.world.remove(this.drape); this.drape.geometry.dispose(); this.drape.material.map?.dispose(); this.drape.material.dispose(); this.drape = null; }
+    this.drapeField = this.field;
+    if (!this.field || !this.region) return;
+    const g = this.region;
+    const wkm = (g.x1 - g.x0) / 1000, hkm = (g.y1 - g.y0) / 1000;
+    const tw = Math.min(2048, Math.ceil((wkm * 1000) / GRID.res)), th = Math.min(2048, Math.ceil((hkm * 1000) / GRID.res));
+    const cv = document.createElement('canvas');
+    cv.width = tw; cv.height = th;
+    const img = new ImageData(tw, th);
+    const px = new Uint32Array(img.data.buffer), lut = new Uint32Array(ICE_LUT.buffer), d = this.field.data;
+    for (let j = 0; j < th; j++) {
+      const y = g.y1 - ((j + 0.5) / th) * (g.y1 - g.y0);
+      const r = Math.floor((GRID.ymax - y) / GRID.res);
+      if (r < 0 || r >= GRID.ny) continue;
+      for (let i = 0; i < tw; i++) {
+        const x = g.x0 + ((i + 0.5) / tw) * (g.x1 - g.x0);
+        const c = Math.floor((x - GRID.xmin) / GRID.res);
+        if (c >= 0 && c < GRID.nx) px[j * tw + i] = lut[d[r * GRID.nx + c]];
+      }
+    }
+    cv.getContext('2d').putImageData(img, 0, 0);
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const geo = new THREE.PlaneGeometry(wkm, hkm);
+    geo.rotateX(-Math.PI / 2);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+    mesh.position.set((g.x0 + g.x1) / 2000 - this.cx / 1000, 0.3, -((g.y0 + g.y1) / 2000 - this.cy / 1000));
+    mesh.renderOrder = 2;
+    this.drape = mesh;
+    this.world.add(mesh);
+    this.applyVisibility();
+  }
+
+  buildTrack() {
+    if (this.trackLine) { this.world.remove(this.trackLine); this.trackLine.geometry.dispose(); this.trackLine = null; }
+    const tr = this.track || [];
+    if (tr.length < 2 || !this.region) return;
+    const pos = [], col = [];
+    const key = this.varDef?.key;
+    for (const p of tr) {
+      const v = this.toScene(p.lon, p.lat, 1.2);
+      pos.push(v.x, v.y, v.z);
+      const rgb = key ? valueColor(p.v[key], this.range[0], this.range[1], this.varDef.gamma ?? 1) : [239, 239, 239];
+      const c = rgb ? linear(rgb) : new THREE.Color(NO_VALUE);
+      col.push(c.r, c.g, c.b);
+    }
+    const geo = new LineGeometry();
+    geo.setPositions(pos);
+    geo.setColors(col);
+    const line = new Line2(geo, this.lineMat);
+    line.computeLineDistances();
+    line.renderOrder = 3;
+    this.trackLine = line;
+    this.world.add(line);
+    this.applyVisibility();
+  }
+
+  buildStations() {
+    const grp = new THREE.Group();
+    const g = this.region;
+    for (const s of STATIONS) {
+      const [x, y] = fwd(s.lon, s.lat);
+      if (x < g.x0 || x > g.x1 || y < g.y0 || y > g.y1) continue;
+      const m = new THREE.Mesh(new THREE.OctahedronGeometry(Math.max(4, (g.x1 - g.x0) / 1000 / 250)), new THREE.MeshBasicMaterial({ color: '#efefef' }));
+      const lab = document.createElement('div');
+      lab.className = 'label3d';
+      lab.textContent = s.name;
+      const o = new CSS2DObject(lab);
+      o.center.set(-0.1, 1.2);
+      m.add(o);
+      m.userData.station = s;
+      grp.add(m);
+    }
+    this.stations = grp;
+    this.world.add(grp);
+    this.placeStations();
+  }
+
+  // stations sit on the scaled terrain
+  placeStations() {
+    if (!this.stations) return;
+    for (const m of this.stations.children) {
+      const s = m.userData.station;
+      const z = this.elevationAt(s.lon, s.lat);
+      const v = this.toScene(s.lon, s.lat, Math.max(0, z ?? 0) / 1000 * this.exag + 3);
+      m.position.copy(v);
+    }
+  }
+
+  elevationAt(lon, lat) {
+    if (!this.terrainGrid) return null;
+    const g = this.region, { nx, ny, values } = this.terrainGrid;
+    const [x, y] = fwd(lon, lat);
+    const i = Math.round(((x - g.x0) / (g.x1 - g.x0)) * (nx - 1)), j = Math.round(((g.y1 - y) / (g.y1 - g.y0)) * (ny - 1));
+    if (i < 0 || i >= nx || j < 0 || j >= ny) return null;
+    return values[j * nx + i];
+  }
+
+  buildShip() {
+    if (this.shipObj) { this.world.remove(this.shipObj); this.shipObj.traverse((n) => { n.geometry?.dispose?.(); if (n.isCSS2DObject) n.element.remove(); }); this.shipObj = null; }
+    const p = this.ship, g = this.region;
+    if (!p || !g) return;
+    const [x, y] = fwd(p.lon, p.lat);
+    if (x < g.x0 || x > g.x1 || y < g.y0 || y > g.y1) return;
+    const R = (g.x1 - g.x0) / 1000;
+    const grp = new THREE.Group();
+    const hgt = R / 25;
+    const pin = new THREE.Mesh(new THREE.CylinderGeometry(R / 1500, R / 1500, hgt, 6), new THREE.MeshBasicMaterial({ color: SHIP }));
+    pin.position.y = hgt / 2;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(R / 180, 16, 12), new THREE.MeshBasicMaterial({ color: SHIP }));
+    head.position.y = hgt;
+    const lab = document.createElement('div');
+    lab.className = 'label3d ship';
+    lab.textContent = `Nuyina ${fmtTime(p.t).slice(5, 16)}`;
+    const o = new CSS2DObject(lab);
+    o.center.set(-0.1, 1.3);
+    head.add(o);
+    grp.add(pin, head);
+    grp.position.copy(this.toScene(p.lon, p.lat, 0));
+    this.shipObj = grp;
+    this.world.add(grp);
+  }
+
+  // ---------- the ocean section ----------
+  status(html) { $('ocean-prov').innerHTML = html; }
+
+  years(bran) {
+    if (this.day === null || this.day === undefined) return [];
+    const y = dateOf(this.day).getUTCFullYear();
+    const out = [];
+    for (let k = y; k >= 1993 && out.length < 6; k--) {
+      const d = sameDay(this.day, k);
+      if (d <= bran.last && d >= bran.first) out.push(k);
+    }
+    return out;
+  }
+
+  section(bran, day, levels) {
+    const key = `${day}|${this.trackKey}|${this.pts.length}|${levels ? levels.join(',') : 'all'}`;
+    if (!this.cache.has(key)) {
+      const p = bran.section(this.pts.map((q) => [q.lon, q.lat]), day, { levels, onProgress: levels ? null : (x) => this.progress(x) });
+      p.catch(() => this.cache.delete(key));
+      this.cache.set(key, p);
+    }
+    return this.cache.get(key);
+  }
+
+  progress(p) {
+    const bar = $('ocean-prov').querySelector('.progress div');
+    if (bar) bar.style.width = `${Math.round((100 * p.bytes) / p.total)}%`;
+    const t = $('ocean-prov').querySelector('.mb');
+    if (t) t.textContent = `${(p.bytes / 1e6).toFixed(1)} of ${(p.total / 1e6).toFixed(1)} MB`;
+  }
+
+  async loadOcean() {
+    const token = (this.oceanToken = (this.oceanToken || 0) + 1);
+    this.oceanDay = this.day;
+    if (!this.pts?.length) { this.status('no track to hang a section from'); return; }
+    let bran;
+    try { bran = await this.branP; } catch (e) { this.status(`BRAN index unavailable: ${e.message}`); return; }
+    const years = this.years(bran);
+    if (!years.length) { this.status('no BRAN day for this date'); return; }
+    if (!years.includes(this.year)) this.year = years.includes(this.wantYear) ? this.wantYear : years[0];
+    this.renderYears(years);
+    const day = sameDay(this.day, this.year);
+    this.status(`reading BRAN for <b>${isoDay(day)}</b> along ${this.pts.length} points… <span class="mb"></span><div class="progress"><div></div></div>`);
+    let sec;
+    try {
+      sec = await this.section(bran, day, null);
+    } catch (e) {
+      if (token === this.oceanToken) this.status(`<span class="warn">BRAN ${isoDay(day)}: ${e.message}</span>`);
+      return;
+    }
+    if (token !== this.oceanToken) return;
+    this.sec = sec;
+    this.buildCurtain(sec);
+    this.status(`<b>${isoDay(day)}</b>, ${sec.depths.length} levels to ${Math.round(sec.depths[sec.depths.length - 1])} m, ` +
+      `read through the <a href="${BRAN_STORE}stac/collection.json">source.coop index</a> from NCI THREDDS. ` +
+      `BRAN runs to ${isoDay(bran.last)}.` +
+      `<div class="legend" style="margin-top:0.5em"><div class="bar" style="background:${VALUE_GRADIENT}"></div><div class="ticks abs">` +
+      scaleTicks(TEMP_DOMAIN[0], TEMP_DOMAIN[1], TEMP.gamma, TEMP.ticks).map((t) => `<span style="left:${(t.pos * 100).toFixed(1)}%">${t.label}</span>`).join('') +
+      `</div><div class="scale-note">°C, the same scale as the track's sea water temperature</div></div>`);
+
+    // surface values for the chart: up to three years
+    const show = years.slice(0, 3);
+    if (!show.includes(this.year)) show[2] = this.year;
+    const surf = await Promise.all(show.map(async (y) => {
+      if (y === this.year) return { year: y, day, values: sec.values.slice(0, sec.n) };
+      try {
+        const s = await this.section(bran, sameDay(this.day, y), [0]);
+        return { year: y, day: sameDay(this.day, y), values: s.values };
+      } catch { return null; }
+    }));
+    if (token !== this.oceanToken) return;
+    this.surf = surf.filter(Boolean).sort((a, b) => b.year - a.year);
+    this.renderChart();
+  }
+
+  renderYears(years) {
+    const box = $('years');
+    box.innerHTML = '';
+    for (const y of years) {
+      const b = document.createElement('button');
+      b.textContent = y;
+      b.setAttribute('aria-pressed', String(y === this.year));
+      b.title = `BRAN on ${isoDay(sameDay(this.day, y))}`;
+      b.addEventListener('click', () => {
+        this.year = this.wantYear = y;
+        this.onYear?.();
+        this.loadOcean();
+      });
+      box.appendChild(b);
+    }
+  }
+
+  buildCurtain(sec) {
+    if (this.curtain) { this.world.remove(this.curtain); this.curtain.geometry.dispose(); this.curtain.material.dispose(); this.curtain = null; }
+    const n = sec.n, nl = sec.depths.length;
+    const pos = new Float32Array(n * nl * 3), col = new Float32Array(n * nl * 3);
+    const xz = this.pts.map((p) => this.toScene(p.lon, p.lat));
+    for (let k = 0; k < nl; k++) for (let i = 0; i < n; i++) {
+      const q = k * n + i;
+      pos[3 * q] = xz[i].x; pos[3 * q + 1] = -sec.depths[k] / 1000; pos[3 * q + 2] = xz[i].z;
+      const rgb = valueColor(sec.values[q], TEMP_DOMAIN[0], TEMP_DOMAIN[1], TEMP.gamma);
+      if (rgb) { const c = linear(rgb); col[3 * q] = c.r; col[3 * q + 1] = c.g; col[3 * q + 2] = c.b; }
+    }
+    const ok = (q) => Number.isFinite(sec.values[q]);
+    const idx = [];
+    for (let k = 0; k < nl - 1; k++) for (let i = 0; i < n - 1; i++) {
+      const a = k * n + i, b = a + 1, c = a + n, d = c + 1;
+      if (ok(a) && ok(b) && ok(c) && ok(d)) idx.push(a, b, c, b, d, c);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide,
+      polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }));
+    mesh.scale.y = this.exag;
+    mesh.userData.kind = 'curtain';
+    // isotherms, in the curtain's own (unscaled) coordinates so they share its scale
+    const lp = [];
+    const place = ([fi, fk]) => {
+      const i = Math.min(n - 2, Math.floor(fi)), u = fi - i, k = Math.min(nl - 2, Math.floor(fk)), w = fk - k;
+      return [xz[i].x + (xz[i + 1].x - xz[i].x) * u, -(sec.depths[k] + (sec.depths[k + 1] - sec.depths[k]) * w) / 1000,
+        xz[i].z + (xz[i + 1].z - xz[i].z) * u];
+    };
+    for (const c of ISOTHERMS) for (const [a, b] of contour(sec.values, n, nl, c)) lp.push(...place(a), ...place(b));
+    const lgeo = new THREE.BufferGeometry();
+    lgeo.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
+    mesh.add(new THREE.LineSegments(lgeo, new THREE.LineBasicMaterial({ color: '#141414', transparent: true, opacity: 0.55 })));
+    this.curtain = mesh;
+    this.world.add(mesh);
+    this.applyVisibility();
+  }
+
+  // ---------- chart ----------
+  renderChart() {
+    const pts = this.pts, surf = this.surf || [];
+    const series = [{ name: 'Nuyina underway', color: SERIES[0], width: 2, values: pts.map((p) => p.v?.[SST] ?? NaN) }];
+    surf.forEach((s, j) => series.push({ name: `BRAN ${isoDay(s.day)}`, color: SERIES[1 + j], width: s.year === this.year ? 2 : 1.5,
+      dim: s.year !== this.year, values: Array.from(s.values) }));
+    $('chart-legend').innerHTML = series.map((s) => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join('');
+    this.chart.render({
+      x: pts.map((p) => Math.round(p.km)), xLabel: 'km along track', yUnit: '°C', series,
+      tooltip: (i) => {
+        const p = pts[i];
+        const rows = series.map((s) => `<span style="color:${s.color}">●</span> ${s.name}: ${Number.isFinite(s.values[i]) ? s.values[i].toFixed(2) + ' °C' : 'no value'}`);
+        return `<b>${Math.round(p.km)} km</b> · ${fmtLat(p.lat)} ${fmtLon(p.lon)}<br><span class="dim">ship here ${fmtTime(p.t)}</span><br>${rows.join('<br>')}`;
+      },
+    });
+    this.chartSeries = series;
+  }
+
+  downloadCsv() {
+    if (!this.chartSeries || !this.pts) return;
+    const head = ['km', 'datetime', 'longitude', 'latitude', ...this.chartSeries.map((s) => s.name.replace(/[ ,]/g, '_'))];
+    const lines = [head.join(',')];
+    this.pts.forEach((p, i) => {
+      lines.push([Math.round(p.km), new Date(p.t).toISOString(), p.lon.toFixed(4), p.lat.toFixed(4),
+        ...this.chartSeries.map((s) => (Number.isFinite(s.values[i]) ? s.values[i].toFixed(3) : ''))].join(','));
+    });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
+    a.download = `nuyina-sst-bran-${isoDay(this.day)}.csv`;
+    a.click();
+  }
+
+  // ---------- hover ----------
+  probe(e) {
+    const tip = this.tipEl();
+    const targets = [this.curtain, this.terrain].filter((m) => m && m.visible);
+    if (!targets.length) { tip.hidden = true; return; }
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(ndc, this.camera);
+    const hit = ray.intersectObjects(targets, false)[0];
+    if (!hit) { tip.hidden = true; return; }
+    const lines = [];
+    if (hit.object.userData.kind === 'curtain' && this.sec) {
+      const q = hit.face.a, n = this.sec.n, i = q % n, k = Math.floor(q / n);
+      const p = this.pts[i];
+      lines.push(`<b>${fmtLat(p.lat)} ${fmtLon(p.lon)}</b>`, `${Math.round(this.sec.depths[k])} m: ${this.sec.values[q].toFixed(2)} °C`,
+        `<span class="dim">BRAN ${isoDay(this.sec.day)}; ship here ${fmtTime(p.t)}</span>`);
+    } else {
+      const x = hit.point.x * 1000 + this.cx, y = -hit.point.z * 1000 + this.cy;
+      const [lon, lat] = inv(x, y);
+      const z = (hit.point.y / this.exag) * 1000;
+      lines.push(`<b>${fmtLat(lat)} ${fmtLon(lon)}</b>`, `${z < 0 ? 'sea floor' : 'elevation'} ${Math.round(z)} m`,
+        `<span class="dim">GEBCO 2025 (${this.gebcoLevel?.replace('elevation_', '') ?? ''})</span>`);
+    }
+    tip.innerHTML = lines.join('<br>');
+    tip.hidden = false;
+    const W = this.el.clientWidth, H = this.el.clientHeight;
+    tip.style.left = Math.min(e.clientX - rect.left + 14, W - tip.offsetWidth - 6) + 'px';
+    tip.style.top = Math.min(e.clientY - rect.top + 14, H - tip.offsetHeight - 6) + 'px';
+  }
+}

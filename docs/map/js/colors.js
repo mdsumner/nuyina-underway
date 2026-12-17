@@ -1,0 +1,91 @@
+// Colour ramps. Each sequential ramp is one hue with lightness monotone in
+// OKLCH, built here so the steps are exact; on the dark surface, more is lighter.
+
+function oklchToRgb(L, C, h) {
+  const a = C * Math.cos((h * Math.PI) / 180), b = C * Math.sin((h * Math.PI) / 180);
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+  const l = l_ ** 3, m = m_ ** 3, s = s_ ** 3;
+  const lin = [
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+  ];
+  return lin.map((c) => {
+    const v = c <= 0.0031308 ? 12.92 * c : 1.055 * Math.max(c, 0) ** (1 / 2.4) - 0.055;
+    return Math.round(Math.min(1, Math.max(0, v)) * 255);
+  });
+}
+
+// n-step LUT along a one-hue OKLCH path: L and C interpolated between stops
+function ramp(n, stops, hue) {
+  const out = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const f = i / (n - 1);
+    let k = 0;
+    while (k < stops.length - 2 && f > stops[k + 1].f) k++;
+    const a = stops[k], b = stops[k + 1];
+    const u = (f - a.f) / (b.f - a.f || 1);
+    out[i] = oklchToRgb(a.L + (b.L - a.L) * u, a.C + (b.C - a.C) * u, hue);
+  }
+  return out;
+}
+
+export const hex = ([r, g, b]) => '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('');
+
+// Sea ice concentration, 15 to 100 %: blue, dark to light.
+const ICE_RAMP = ramp(86, [{ f: 0, L: 0.42, C: 0.13 }, { f: 0.6, L: 0.72, C: 0.11 }, { f: 1, L: 0.97, C: 0.015 }], 255);
+export const ICE_EDGE = 15;
+// 256-entry RGBA LUT indexed by the byte value (0..100, 255 missing)
+export const ICE_LUT = (() => {
+  const lut = new Uint8ClampedArray(256 * 4);
+  for (let v = ICE_EDGE; v <= 100; v++) {
+    const [r, g, b] = ICE_RAMP[v - ICE_EDGE];
+    lut.set([r, g, b, 235], v * 4);
+  }
+  return lut;
+})();
+export const iceColor = (v) => hex(ICE_RAMP[Math.max(0, Math.min(85, Math.round(v) - ICE_EDGE))]);
+
+// Values along the track and in the ocean section: orange, dark to light.
+export const VALUE_RAMP = ramp(256, [{ f: 0, L: 0.3, C: 0.07 }, { f: 0.5, L: 0.66, C: 0.17 }, { f: 1, L: 0.96, C: 0.04 }], 55);
+// position on the ramp: linear between lo and hi, or a power stretch (gamma < 1
+// spreads the low end, as for sea temperature where most water is near 0 degC)
+export function rampPos(x, lo, hi, gamma = 1) {
+  const f = Math.max(0, Math.min(1, (x - lo) / (hi - lo || 1)));
+  return gamma === 1 ? f : f ** gamma;
+}
+export function valueColor(x, lo, hi, gamma = 1) {
+  if (x === null || Number.isNaN(x)) return null;
+  return VALUE_RAMP[Math.round(rampPos(x, lo, hi, gamma) * 255)];
+}
+// legend ticks [{ label, pos }] for a scale
+export function scaleTicks(lo, hi, gamma = 1, ticks = null) {
+  const vals = ticks ?? [lo, (lo + hi) / 2, hi];
+  const dp = hi - lo < 5 ? 2 : hi - lo < 50 ? 1 : 0;
+  return vals.filter((v) => v >= lo && v <= hi).map((v) => ({ label: ticks ? String(v) : v.toFixed(dp), pos: rampPos(v, lo, hi, gamma) }));
+}
+
+// Bathymetry and land: neutral, a trace of blue under the sea.
+const SEA_RAMP = ramp(64, [{ f: 0, L: 0.2, C: 0.02 }, { f: 1, L: 0.6, C: 0.03 }], 240);
+const LAND_RAMP = ramp(64, [{ f: 0, L: 0.62, C: 0.01 }, { f: 1, L: 0.97, C: 0.0 }], 240);
+export function elevationColor(z) {
+  if (z < 0) return SEA_RAMP[Math.max(0, Math.min(63, Math.round((1 + z / 6000) * 63)))];
+  return LAND_RAMP[Math.max(0, Math.min(63, Math.round((z / 4000) * 63)))];
+}
+
+// Categorical series, dark-surface steps of the validated default palette, fixed order.
+export const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05'];
+
+// chart and page chrome (dark)
+export const INK = { primary: '#efefef', secondary: '#9c9c9c', grid: '#303030', axis: '#474747', surface: '#191919' };
+
+// CSS gradient for a legend bar
+export function gradientCss(lut) {
+  const n = lut.length;
+  const stops = [0, 0.25, 0.5, 0.75, 1].map((f) => `${hex(lut[Math.round(f * (n - 1))])} ${f * 100}%`);
+  return `linear-gradient(to right, ${stops.join(', ')})`;
+}
+export const ICE_GRADIENT = gradientCss(ICE_RAMP);
+export const VALUE_GRADIENT = gradientCss(VALUE_RAMP);
