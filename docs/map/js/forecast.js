@@ -20,7 +20,7 @@ const ATMOS = { wind: 'wind_speed_10m', gust: 'wind_gusts_10m', dir: 'wind_direc
   t2m: 'temperature_2m', precip: 'precipitation', snow: 'snowfall' };
 const WAVES = { swh: 'wave_height', wdir: 'wave_direction', wper: 'wave_period',
   swell: 'swell_wave_height', sdir: 'swell_wave_direction', sper: 'swell_wave_period' };
-const PAST_H = 6, AHEAD_H = 168;
+const PAST_H = 24, AHEAD_H = 168; // a day back, to set the ship's own readings against
 
 const getJson = async (url, signal) => {
   const r = await fetch(url, { signal });
@@ -111,18 +111,39 @@ function tendency(dp) {
   return a < 0.1 ? word : `${word} (${dp > 0 ? '+' : '−'}${a.toFixed(1)} hPa in 3 h)`;
 }
 const C1 = '#338ced', C2 = '#e76624'; // categorical slots 1 and 2 (dark steps)
+const SHIP = '#efefef'; // the ship's own readings: ink, apart from the models' hues
+const HOUR = 3600e3;
+// the reading nearest ms within tol (ms), as { v, t }, or null
+function nearest(o, key, ms, tol) {
+  if (!o?.t.length) return null;
+  let lo = 0, hi = o.t.length - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (o.t[mid] < ms) lo = mid; else hi = mid; }
+  let best = null;
+  for (let k = Math.max(0, lo - 3); k <= Math.min(o.t.length - 1, hi + 3); k++) {
+    if (!Number.isFinite(o[key][k]) || Math.abs(o.t[k] - ms) > tol) continue;
+    if (!best || Math.abs(o.t[k] - ms) < Math.abs(best.t - ms)) best = { v: o[key][k], t: o.t[k] };
+  }
+  return best;
+}
+// the newest reading of key, as { v, t }, or null
+function newest(o, key) {
+  for (let k = (o?.t.length ?? 0) - 1; k >= 0; k--) if (Number.isFinite(o[key][k])) return { v: o[key][k], t: o.t[k] };
+  return null;
+}
 
 export class ForecastView {
   constructor(host, readout) {
     this.host = host;
     this.readout = readout;
     this.data = null;
+    this.obs = null; // the ship's own readings: { t: ms[], msl, swh }
     this.model = 'ecmwf';
     new ResizeObserver(() => this.data && this.render()).observe(host);
   }
 
   set(data, model = this.model) { this.data = data; this.model = model; this.render(); }
   setModel(model) { this.model = model; if (this.data) this.render(); }
+  setObs(obs) { this.obs = obs; if (this.data) this.render(); }
   get m() { return this.data.models[this.model]; }
 
   // the index of the hour nearest now
@@ -142,18 +163,23 @@ export class ForecastView {
     const t0 = t[0], t1 = t[t.length - 1];
     const M = { l: 30, r: 6 };
     const sx = (ms) => M.l + ((ms - t0) / (t1 - t0)) * (W - M.l - M.r);
+    const S = (name, v, c, w, extra = {}) => ({ name, v, c, w, ...extra });
+    const o = this.obs, inWin = (key) => o?.t.some((s, k) => s >= t0 && s <= t1 && Number.isFinite(o[key][k]));
     const panels = [
-      { title: 'Wind, kn', series: [['speed', m.wind, C1, 2], ['gusts', m.gust, C2, 1.5]], zero: true, arrows: m.dir },
-      { title: 'Waves, m', series: [['height', m.swh, C1, 2], ['swell', m.swell, C2, 1.5]], zero: true, arrows: m.wdir,
+      { title: 'Wind, kn', series: [S('speed', m.wind, C1, 2), S('gusts', m.gust, C2, 1.5)], zero: true, arrows: m.dir },
+      { title: 'Waves, m', series: [S('height', m.swh, C1, 2), S('swell', m.swell, C2, 1.5)], zero: true, arrows: m.wdir,
         empty: m.hasWaves ? null : `${MODELS[this.model].waveName} has no waves here (sea ice, or not on its grid)` },
-      { title: 'Pressure, hPa', series: [['mean sea level', m.msl, C1, 2]], zero: false },
+      { title: 'Pressure, hPa', series: [S('sea level', m.msl, C1, 2)], zero: false },
     ];
+    if (inWin('swh')) panels[1].series.push(S('ship', o.swh, SHIP, 1.5, { t: o.t, key: 'swh', dots: true }));
+    if (inWin('msl')) panels[2].series.push(S('ship barometer', o.msl, SHIP, 1.5, { t: o.t, key: 'msl' }));
+    if (!m.hasWaves && inWin('swh')) panels[1].empty = null; // the ship's own, even where the model has none
     this.cross = [];
     for (const p of panels) {
       const head = document.createElement('div');
       head.className = 'fc-head';
       head.innerHTML = `<span>${p.title}</span>` + (p.series.length > 1
-        ? p.series.map(([name, , c]) => `<span class="fc-key"><i style="background:${c}"></i>${name}</span>`).join('') : '');
+        ? p.series.map((s) => `<span class="fc-key"><i style="background:${s.c}"></i>${s.name}</span>`).join('') : '');
       host.appendChild(head);
       const H = 80, top = p.arrows ? 16 : 6, bot = 16;
       const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: 'fc-chart' }, host);
@@ -164,7 +190,12 @@ export class ForecastView {
         continue;
       }
       let y0 = Infinity, y1 = -Infinity;
-      for (const [, v] of p.series) for (const x of v) if (Number.isFinite(x)) { y0 = Math.min(y0, x); y1 = Math.max(y1, x); }
+      for (const s of p.series) {
+        s.v.forEach((x, k) => {
+          if (!Number.isFinite(x) || (s.t && (s.t[k] < t0 || s.t[k] > t1))) return;
+          y0 = Math.min(y0, x); y1 = Math.max(y1, x);
+        });
+      }
       if (!Number.isFinite(y0)) { y0 = 0; y1 = 1; }
       if (p.zero) y0 = 0;
       if (y1 - y0 < 1) y1 = y0 + 1;
@@ -200,17 +231,20 @@ export class ForecastView {
             transform: `translate(${sx(s).toFixed(1)},8) rotate(${(p.arrows[i] + 180) % 360})` }, svg);
         });
       }
-      for (const [, v, c, w] of p.series) {
-        let d = '', pen = false;
-        v.forEach((x, i) => {
-          if (!Number.isFinite(x)) { pen = false; return; }
-          d += `${pen ? 'L' : 'M'}${sx(t[i]).toFixed(1)},${sy(x).toFixed(1)}`;
-          pen = true;
+      for (const s of p.series) {
+        const ts = s.t ?? t, gap = s.t ? 0.5 * HOUR : 1.5 * HOUR;
+        let d = '', prev = null;
+        s.v.forEach((x, i) => {
+          if (!Number.isFinite(x) || ts[i] < t0 || ts[i] > t1) return;
+          const pen = prev !== null && ts[i] - prev <= gap;
+          d += `${pen ? 'L' : 'M'}${sx(ts[i]).toFixed(1)},${sy(x).toFixed(1)}`;
+          prev = ts[i];
+          if (s.dots) el('circle', { cx: sx(ts[i]).toFixed(1), cy: sy(x).toFixed(1), r: 1.6, fill: s.c }, svg);
         });
-        el('path', { d, fill: 'none', stroke: c, 'stroke-width': w, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, svg);
+        el('path', { d, fill: 'none', stroke: s.c, 'stroke-width': s.w, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, svg);
       }
       const line = el('line', { y1: top - 2, y2: H - bot, class: 'fc-cross', visibility: 'hidden' }, svg);
-      const dots = p.series.map(([, , c]) => el('circle', { r: 3.5, fill: c, stroke: 'var(--surface)', 'stroke-width': 1.5, visibility: 'hidden' }, svg));
+      const dots = p.series.map((s) => el('circle', { r: 3.5, fill: s.c, stroke: 'var(--surface)', 'stroke-width': 1.5, visibility: 'hidden' }, svg));
       this.cross.push({ line, dots, series: p.series, sy });
       const hit = el('rect', { x: M.l, y: 0, width: W - M.l - M.r, height: H, fill: 'transparent' }, svg);
       const move = (ev) => {
@@ -222,6 +256,12 @@ export class ForecastView {
       hit.addEventListener('pointerdown', move);
       hit.addEventListener('pointerleave', () => this.hover(null, sx));
     }
+    if (o && panels.some((p) => p.series.some((s) => s.t))) {
+      const n = document.createElement('p');
+      n.className = 'note fc-note';
+      n.textContent = 'White: the ship\'s own readings, where the ship was, from the underway feed. Its barometer reads at its own height, about 2 hPa below sea-level pressure (2.2 hPa below ECMWF on 2026/27 V1). The wave height is sparse in the feed.';
+      host.appendChild(n);
+    }
     this.hover(null, sx);
   }
 
@@ -232,9 +272,11 @@ export class ForecastView {
       const show = i !== null;
       c.line.setAttribute('visibility', show ? 'visible' : 'hidden');
       c.dots.forEach((d, j) => {
-        const v = show ? c.series[j][1][i] : NaN;
-        d.setAttribute('visibility', Number.isFinite(v) ? 'visible' : 'hidden');
-        if (Number.isFinite(v)) { d.setAttribute('cx', sx(t[i])); d.setAttribute('cy', c.sy(v)); }
+        const s = c.series[j];
+        const r = !show ? null : s.t ? nearest(this.obs, s.key, t[i], 0.5 * HOUR) : { v: s.v[i], t: t[i] };
+        const ok = r && Number.isFinite(r.v);
+        d.setAttribute('visibility', ok ? 'visible' : 'hidden');
+        if (ok) { d.setAttribute('cx', sx(r.t)); d.setAttribute('cy', c.sy(r.v)); }
       });
       if (show) { c.line.setAttribute('x1', sx(t[i])); c.line.setAttribute('x2', sx(t[i])); }
     }
@@ -249,15 +291,24 @@ export class ForecastView {
     if (Number.isFinite(m.wind[i])) {
       L.push(`Wind <b>${f0(m.wind[i])} kn</b> from ${compass(m.dir[i])} (${f0(m.dir[i])}°), Beaufort ${beaufort(m.wind[i])}, gusts ${f0(m.gust[i])} kn`);
     }
+    // the ship's own reading: the newest, now; else one within half an hour
+    const ship = (key) => {
+      const r = isNow ? newest(this.obs, key) : nearest(this.obs, key, t[i], 0.5 * HOUR);
+      if (!r) return null;
+      const d = new Date(r.t);
+      return { v: r.v, when: Math.abs(r.t - t[i]) > 0.5 * HOUR ? ` at ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC` : '' };
+    };
+    const sw = ship('swh'), sp = ship('msl');
     if (Number.isFinite(m.swh[i])) {
       let s = `Waves <b>${f1(m.swh[i])} m</b>, ${f0(m.wper[i])} s from ${compass(m.wdir[i])}`;
       if (Number.isFinite(m.swell[i])) s += `; swell ${f1(m.swell[i])} m, ${f0(m.sper[i])} s from ${compass(m.sdir[i])}`;
+      if (sw) s += `; <span class="ship">ship ${f1(sw.v)} m${sw.when}</span>`;
       L.push(s);
-    }
+    } else if (sw) L.push(`Waves: <span class="ship">ship ${f1(sw.v)} m${sw.when}</span>`);
     if (Number.isFinite(m.msl[i])) {
       const j = Math.max(0, i - 3), dp = m.msl[i] - m.msl[j];
       const tend = i - j === 3 && Number.isFinite(dp) ? `, ${tendency(dp)}` : '';
-      L.push(`Pressure <b>${f0(m.msl[i])} hPa</b>${tend}`);
+      L.push(`Pressure <b>${f0(m.msl[i])} hPa</b>${tend}` + (sp ? `; <span class="ship">ship barometer ${f1(sp.v)} hPa${sp.when}</span>` : ''));
     }
     if (Number.isFinite(m.t2m[i])) {
       let s = `Air <b>${f1(m.t2m[i])} °C</b>`;
@@ -288,6 +339,12 @@ export class ForecastView {
       ['air_temperature_C', m.t2m], ['precipitation_mm', m.precip], ['snowfall_cm', m.snow], ['wave_height_m', m.swh],
       ['wave_period_s', m.wper], ['wave_from_deg', m.wdir], ['swell_height_m', m.swell], ['swell_period_s', m.sper],
       ['swell_from_deg', m.sdir]];
+    // the ship's own readings at the hour (within 5 minutes)
+    if (this.obs) {
+      for (const [name, key] of [['ship_barometer_hPa', 'msl'], ['ship_wave_height_m', 'swh']]) {
+        cols.push([name, Float32Array.from(t, (s) => nearest(this.obs, key, s, 5 * 60e3)?.v ?? NaN)]);
+      }
+    }
     const rows = [['time_utc', ...cols.map((c) => c[0])].join(',')];
     t.forEach((s, i) => rows.push([new Date(s).toISOString().slice(0, 16) + 'Z', ...cols.map(([, v]) => (Number.isFinite(v[i]) ? Math.round(v[i] * 100) / 100 : ''))].join(',')));
     return rows.join('\n') + '\n';

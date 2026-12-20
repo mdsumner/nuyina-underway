@@ -36,8 +36,12 @@ Both modes have a **weather forecast** in the side panel: at the ship (or a
 station, or a place picked on the 2D map), the next 7 days of wind and gusts,
 waves and swell, and pressure, with direction arrows; the values now, the next
 24 hours' highs and the pressure tendency in words; hover for any hour (UTC and
-Hobart). ECMWF or GFS at a click, a CSV, and a link to the same place in
-Windy. Read again when the ship has moved 20 km or after 30 minutes. At the
+Hobart), from 24 hours back. At the ship, its own barometer and wave height
+from the underway feed over the same hours, in white (where the ship was; the
+barometer reads at its own height, 2.2 hPa below ECMWF's sea-level pressure
+over 2026/27 V1, spread 0.5 hPa; the feed's wave height is sparse, missing
+coded −9). ECMWF or GFS at a click, a CSV (with the ship's readings at each
+hour), and a link to the same place in Windy. Read again when the ship has moved 20 km or after 30 minutes. At the
 ship, later days are for where the ship is now. MFWAM has no waves in sea
 ice; WAVEWATCH III (GFS) has.
 

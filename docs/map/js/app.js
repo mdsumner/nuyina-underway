@@ -148,6 +148,7 @@ async function refreshForecast(force = false) {
   const d = FC.data;
   if (!force && d && distKm(d.lat, d.lon, p.lat, p.lon) < 20 && Date.now() - d.fetched < 30 * 60e3) {
     if (FC.view.nowIndex() !== FC.nowI) { FC.nowI = FC.view.nowIndex(); FC.view.render(); }
+    loadObs();
     return;
   }
   FC.abort?.abort();
@@ -158,7 +159,9 @@ async function refreshForecast(force = false) {
     if (ac.signal.aborted) return;
     FC.data = data;
     FC.name = p.name;
+    if (FC.where !== 'ship') FC.view.obs = null;
     FC.view.set(data, FC.model);
+    loadObs();
     FC.nowI = FC.view.nowIndex();
     showFcProv();
   } catch (e) {
@@ -166,6 +169,26 @@ async function refreshForecast(force = false) {
     $('fc-prov').innerHTML = `<span class="warn">forecast unavailable: ${e.message}</span>` + (FC.data ? '; showing the last one read' : '');
   }
 }
+// the ship's own barometer and wave height over the forecast's hours, at
+// 10-minute steps from the underway feed; then only rows newer than the last
+async function loadObs() {
+  if (FC.where !== 'ship' || !FC.data) { if (FC.view.obs) FC.view.setObs(null); return; }
+  if (FC.obsBusy) return;
+  const t0 = FC.data.t[0];
+  const have = (FC.obsPts ?? []).filter((p) => p.t >= t0);
+  const last = have.length ? have[have.length - 1].t : t0 - 1;
+  if (FC.view.obs && have.length && S.ship && S.ship.t < last + 10 * 60e3) return; // nothing newer yet
+  FC.obsBusy = true;
+  try {
+    const more = (await uw.track({ start: Math.max(t0, last + 1000) })).filter((p) => p.t > last);
+    if (FC.where !== 'ship') return;
+    FC.obsPts = have.concat(more);
+    const pts = FC.obsPts;
+    FC.view.setObs({ t: pts.map((p) => p.t), msl: Float32Array.from(pts, (p) => p.v.air_pressure_avg1min ?? NaN),
+      swh: Float32Array.from(pts, (p) => p.v.significant_wave_height ?? NaN) });
+  } catch { /* keep what is shown */ } finally { FC.obsBusy = false; }
+}
+
 function showFcProv() {
   const d = FC.data, m = MODELS[FC.model];
   const run = (k) => (d.runs[k] ? new Date(d.runs[k]).toISOString().slice(0, 13).replace('T', ' ') + ' UTC' : 'unknown');

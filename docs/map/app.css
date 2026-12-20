@@ -103,6 +103,7 @@ main { position: relative; display: grid; grid-template-columns: 1fr 19em; min-h
 .fc-readout { margin: 0.6em 0 0.3em; line-height: 1.45; font-size: 0.9em; font-variant-numeric: tabular-nums; min-height: 5.8em; }
 .fc-readout b { font-weight: 600; }
 .fc-readout .dim { color: var(--ink-2); }
+.fc-readout .ship { color: var(--ink); text-decoration: underline dotted var(--ink-2); text-underline-offset: 3px; }
 .fc-head { display: flex; gap: 0.8em; align-items: center; font-size: 0.8em; color: var(--ink); margin-top: 0.35em; }
 .fc-key { color: var(--ink-2); display: inline-flex; align-items: center; gap: 0.3em; }
 .fc-key i { display: inline-block; width: 0.9em; height: 2px; }
