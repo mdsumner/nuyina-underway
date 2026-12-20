@@ -97,6 +97,8 @@ main { position: relative; display: grid; grid-template-columns: 1fr 19em; min-h
 .fc-where .field { flex: 1 1 auto; min-width: 0; }
 .fc-where select { flex: 1 1 auto; min-width: 0; max-width: 100%; }
 #fc-pick { font-size: 0.85em; }
+.fc-age { color: var(--ink-2); font-size: 0.85em; margin: 0.35em 0 0; line-height: 1.4; }
+.fc-age.stale { color: #f18a59; }
 #fc-pick[aria-pressed="true"] { background: var(--ink); color: var(--plane); border-color: var(--ink); }
 .fc-readout { margin: 0.6em 0 0.3em; line-height: 1.45; font-size: 0.9em; font-variant-numeric: tabular-nums; min-height: 5.8em; }
 .fc-readout b { font-weight: 600; }

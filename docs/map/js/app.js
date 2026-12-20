@@ -85,6 +85,7 @@ function showLive() {
   const what = kind === 'voyage' ? `on ${uw.codeLabel(p.code)}` : kind === 'port' ? 'in port' : uw.codeLabel(p.code);
   $('live').innerHTML = `<span class="dot"></span><b>Nuyina</b> ${fmtLat(p.lat)} ${fmtLon(p.lon)} · ` +
     `${fmtTime(p.t)} <span class="${stale ? 'stale' : ''}">(${ago(p.t)})</span> · ${what}`;
+  showFcAge();
 }
 
 async function pollShip() {
@@ -123,6 +124,18 @@ function fcPoint() {
   const st = uw.STATIONS.find((s) => s.name === FC.where);
   return st ? { lat: st.lat, lon: st.lon, name: st.name } : null;
 }
+// how old the ship's position is, when the forecast is at the ship (the same
+// 30-minute line as the top bar's)
+const posTime = (t) => (Date.now() - t < 20 * 3600e3 ? `${fmtTime(t).slice(11, 16)} UTC` : fmtTime(t));
+function showFcAge() {
+  const el = $('fc-age'), p = S.ship;
+  el.hidden = FC.where !== 'ship' || !p;
+  if (el.hidden) return;
+  const stale = Date.now() - p.t > 30 * 60e3;
+  el.classList.toggle('stale', stale);
+  el.textContent = `Ship's last reported position: ${posTime(p.t)}, ${ago(p.t)}.` +
+    (stale ? ' The underway feed is behind, so this is where the ship was; "pick on map" (in Map mode) gives the forecast where it is now.' : '');
+}
 const distKm = (a, b, c, d) => {
   const r = Math.PI / 180, h = Math.sin(((c - a) * r) / 2) ** 2 + Math.cos(a * r) * Math.cos(c * r) * Math.sin(((d - b) * r) / 2) ** 2;
   return 12742 * Math.asin(Math.sqrt(h));
@@ -156,7 +169,8 @@ async function refreshForecast(force = false) {
 function showFcProv() {
   const d = FC.data, m = MODELS[FC.model];
   const run = (k) => (d.runs[k] ? new Date(d.runs[k]).toISOString().slice(0, 13).replace('T', ' ') + ' UTC' : 'unknown');
-  const at = FC.name === 'the ship' ? `the ship's position (${fmtLat(d.lat)} ${fmtLon(d.lon)})` : `<b>${FC.name}</b> (${fmtLat(d.lat)} ${fmtLon(d.lon)})`;
+  const at = FC.name === 'the ship' ? `the ship's last reported position (${fmtLat(d.lat)} ${fmtLon(d.lon)}${S.ship ? `, ${posTime(S.ship.t)}` : ''})`
+    : `<b>${FC.name}</b> (${fmtLat(d.lat)} ${fmtLon(d.lon)})`;
   $('fc-prov').innerHTML = `At ${at}: ${m.text}, runs of ${run(m.meta[0])} and ${run(m.meta[1])}, through Open-Meteo; ` +
     `read ${fmtTime(d.fetched).slice(11, 16)} UTC.` +
     (FC.name === 'the ship' ? ' Later days are for where the ship is now, not where it will be.' : '');
@@ -173,6 +187,7 @@ document.querySelectorAll('.fc-models button').forEach((b) => {
 });
 $('fc-where').addEventListener('change', () => {
   FC.where = $('fc-where').value;
+  showFcAge();
   map.setPlace(FC.where === 'place' ? FC.place : null);
   refreshForecast(true);
   setUrl();
@@ -186,6 +201,7 @@ $('fc-pick').addEventListener('click', () => {
     FC.place = { lat, lon };
     FC.where = 'place';
     fillWhere();
+    showFcAge();
     map.setPlace(FC.place);
     refreshForecast(true);
     setUrl();
