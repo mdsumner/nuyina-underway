@@ -162,3 +162,27 @@ main { position: relative; display: grid; grid-template-columns: 1fr 21em; min-h
   .live { margin-left: 0; }
   .brand span { display: none; }
 }
+
+.net-state { font-weight: 400; font-size: 0.85em; color: var(--ink-2); }
+.net-state.live { color: var(--ink); }
+.net-state.live::before { content: ''; display: inline-block; width: 0.55em; height: 0.55em; border-radius: 50%; background: var(--accent); margin-right: 0.35em; }
+.net-state.bad { color: #f18a59; }
+.net-row { display: flex; gap: 0.4em; }
+.net-row input, .net-pick input[type="search"] {
+  flex: 1 1 auto; min-width: 0; background: var(--raised); border: 1px solid var(--line); border-radius: 4px; padding: 0.25em 0.45em;
+}
+.net-values {
+  display: grid; grid-template-columns: minmax(0, 1fr) max-content; column-gap: 0.6em;
+  font-size: 0.9em; line-height: 1.4; font-variant-numeric: tabular-nums; margin: 0.2em 0 0.4em;
+}
+.net-values > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.net-values .k { color: var(--ink-2); }
+.net-values .v { text-align: right; font-weight: 600; }
+.net-values .v small { font-weight: 400; color: var(--ink-2); font-size: 0.9em; }
+.net-values .v.old { color: #f18a59; }
+.net-pick summary { cursor: pointer; color: var(--ink-2); font-size: 0.9em; }
+.net-pick input[type="search"] { width: 100%; box-sizing: border-box; margin: 0.4em 0 0.3em; }
+.net-list { max-height: 14em; overflow-y: auto; font-size: 0.85em; }
+.net-list label { display: flex; gap: 0.35em; align-items: center; }
+.net-list label input { flex: none; margin: 0.15em 0; }
+.net-list label span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }

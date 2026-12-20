@@ -4,6 +4,7 @@ import { Map2D, fmtLat, fmtLon, fmtTime, fwd } from './map2d.js';
 import { ICE_GRADIENT, VALUE_GRADIENT, scaleTicks, valueLut } from './colors.js';
 import { Mur, sampler, MUR_INDEX } from './mur.js';
 import { forecast, ForecastView, MODELS, windyUrl } from './forecast.js';
+import { Rvdas, newestOf, navFields } from './rvdas.js';
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -24,6 +25,8 @@ const S = {
   murP: null,   // MUR index, opened when first needed
   sst: null,    // { day, sample, lut, lo, hi, status } for the day shown
 };
+const NET = { client: null, fix: null, fixRx: 0, names: null, nav: navFields(null), meta: {}, vals: {}, latest: 0,
+  cells: {}, lastMap: 0, lastScene: 0, lastFc: 0 };
 // MUR sea surface temperature shares the track's sea water temperature scale
 const SSTV = uw.VARS.find((v) => v.key === 'sea_water_temperature');
 const SST_LUT = valueLut(SSTV.domain[0], SSTV.domain[1], SSTV.gamma);
@@ -77,15 +80,38 @@ function setUrl() {
 const isCurrent = (v) => v && S.ship && v.code === S.ship.code;
 
 // ---------- live ship ----------
+const LIVE_OK = 2 * 60e3;
+function shipNow() {
+  const f = NET.fix, p = S.ship;
+  if (f && Date.now() - NET.fixRx < LIVE_OK) {
+    return { ...(p ?? {}), lat: f.lat, lon: f.lon, t: f.t, heading: Number.isFinite(f.hdg) ? f.hdg : (p?.heading ?? null),
+      sog: f.sog, cog: f.cog, live: true };
+  }
+  return p;
+}
 function showLive() {
-  const p = S.ship;
+  const p = shipNow();
   if (!p) return;
-  const stale = Date.now() - p.t > 30 * 60e3;
+  const stale = !p.live && Date.now() - p.t > 30 * 60e3;
   const kind = uw.codeKind(p.code);
-  const what = kind === 'voyage' ? `on ${uw.codeLabel(p.code)}` : kind === 'port' ? 'in port' : uw.codeLabel(p.code);
+  const what = !p.code ? '' : kind === 'voyage' ? ` · on ${uw.codeLabel(p.code)}` : kind === 'port' ? ' · in port' : ` · ${uw.codeLabel(p.code)}`;
+  const age = p.live ? 'live, ship\'s network' : ago(p.t);
   $('live').innerHTML = `<span class="dot"></span><b>Nuyina</b> ${fmtLat(p.lat)} ${fmtLon(p.lon)} · ` +
-    `${fmtTime(p.t)} <span class="${stale ? 'stale' : ''}">(${ago(p.t)})</span> · ${what}`;
+    `${fmtTime(p.t)} <span class="${stale ? 'stale' : ''}">(${age})</span>` +
+    (p.live && Number.isFinite(p.sog) ? ` · ${p.sog.toFixed(1)} kn` : '') + what;
   showFcAge();
+}
+// the ship has moved (either source): redraw what shows it; with the ship's
+// network the 3D marker and the forecast follow at most once a minute
+function shipChanged() {
+  NET.lastMap = Date.now();
+  const p = shipNow();
+  if (!p) return;
+  const end = p.live && isCurrent(S.voyage) && S.track.length ? S.track[S.track.length - 1] : null;
+  map.setShip({ ...p, tail: end && end.t < p.t ? [end.lon, end.lat] : null });
+  showLive();
+  if (p.live && Date.now() - NET.lastScene > 60e3) { NET.lastScene = Date.now(); S.scene?.setShip(p); }
+  if (p.live && Date.now() - NET.lastFc > 60e3) { NET.lastFc = Date.now(); refreshForecast(); }
 }
 
 async function pollShip() {
@@ -94,9 +120,8 @@ async function pollShip() {
     if (!p) return;
     const prev = S.ship;
     S.ship = p;
-    map.setShip(p);
-    S.scene?.setShip(p);
-    showLive();
+    S.scene?.setShip(shipNow());
+    shipChanged();
     refreshForecast();
     // the current voyage grows: fetch what is new since the last point
     if (prev && isCurrent(S.voyage) && S.track.length) {
@@ -119,7 +144,7 @@ function fillWhere() {
   $('fc-where').value = FC.where;
 }
 function fcPoint() {
-  if (FC.where === 'ship') return S.ship ? { lat: S.ship.lat, lon: S.ship.lon, name: 'the ship' } : null;
+  if (FC.where === 'ship') { const p = shipNow(); return p ? { lat: p.lat, lon: p.lon, name: 'the ship', t: p.t, live: !!p.live } : null; }
   if (FC.where === 'place') return FC.place ? { ...FC.place, name: 'the place picked' } : null;
   const st = uw.STATIONS.find((s) => s.name === FC.where);
   return st ? { lat: st.lat, lon: st.lon, name: st.name } : null;
@@ -128,9 +153,10 @@ function fcPoint() {
 // 30-minute line as the top bar's)
 const posTime = (t) => (Date.now() - t < 20 * 3600e3 ? `${fmtTime(t).slice(11, 16)} UTC` : fmtTime(t));
 function showFcAge() {
-  const el = $('fc-age'), p = S.ship;
+  const el = $('fc-age'), p = shipNow();
   el.hidden = FC.where !== 'ship' || !p;
   if (el.hidden) return;
+  if (p.live) { el.classList.remove('stale'); el.textContent = `Ship's position: live from the ship's network, ${posTime(p.t)}.`; return; }
   const stale = Date.now() - p.t > 30 * 60e3;
   el.classList.toggle('stale', stale);
   el.textContent = `Ship's last reported position: ${posTime(p.t)}, ${ago(p.t)}.` +
@@ -159,6 +185,8 @@ async function refreshForecast(force = false) {
     if (ac.signal.aborted) return;
     FC.data = data;
     FC.name = p.name;
+    data.posT = p.t;
+    data.live = p.live;
     if (FC.where !== 'ship') FC.view.obs = null;
     FC.view.set(data, FC.model);
     loadObs();
@@ -192,7 +220,7 @@ async function loadObs() {
 function showFcProv() {
   const d = FC.data, m = MODELS[FC.model];
   const run = (k) => (d.runs[k] ? new Date(d.runs[k]).toISOString().slice(0, 13).replace('T', ' ') + ' UTC' : 'unknown');
-  const at = FC.name === 'the ship' ? `the ship's last reported position (${fmtLat(d.lat)} ${fmtLon(d.lon)}${S.ship ? `, ${posTime(S.ship.t)}` : ''})`
+  const at = FC.name === 'the ship' ? `the ship's ${d.live ? 'position from the ship\'s network' : 'last reported position'} (${fmtLat(d.lat)} ${fmtLon(d.lon)}${d.posT ? `, ${posTime(d.posT)}` : ''})`
     : `<b>${FC.name}</b> (${fmtLat(d.lat)} ${fmtLon(d.lon)})`;
   $('fc-prov').innerHTML = `At ${at}: ${m.text}, runs of ${run(m.meta[0])} and ${run(m.meta[1])}, through Open-Meteo; ` +
     `read ${fmtTime(d.fetched).slice(11, 16)} UTC.` +
@@ -336,7 +364,7 @@ function applyTrack(fit) {
   }
   if (fit) {
     const xys = S.track.map((p) => fwd(p.lon, p.lat));
-    if (S.ship && isCurrent(v)) xys.push(fwd(S.ship.lon, S.ship.lat));
+    if (S.ship && isCurrent(v)) { const p = shipNow(); xys.push(fwd(p.lon, p.lat)); }
     map.fit(xys.length ? xys : [fwd(147.3, -42.9), fwd(110.5, -66.3)]);
   }
   S.scene?.setTrack(S.track, vd, S.range);
@@ -482,7 +510,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowRight') setDay(S.day + 1);
 });
 $('fit').addEventListener('click', () => applyTrack(true));
-$('follow').addEventListener('click', () => { if (S.ship) { const [x, y] = fwd(S.ship.lon, S.ship.lat); map.centerOn(x, y); } });
+$('follow').addEventListener('click', () => { const p = shipNow(); if (p) { const [x, y] = fwd(p.lon, p.lat); map.centerOn(x, y); } });
 $('lay-sst').addEventListener('change', (e) => {
   map.setLayers({ sst: e.target.checked });
   S.scene?.setLayers({ sst: e.target.checked });
@@ -514,13 +542,149 @@ async function setMode(mode) {
         return;
       }
     }
-    S.scene.activate({ track: S.track, varDef: varDef(), range: S.range, ship: S.ship, field: S.field, sst: S.sst, sstOn: $('lay-sst').checked, marker: S.marker });
+    S.scene.activate({ track: S.track, varDef: varDef(), range: S.range, ship: shipNow(), field: S.field, sst: S.sst, sstOn: $('lay-sst').checked, marker: S.marker });
   } else {
     S.scene?.deactivate();
   }
   setUrl();
 }
 document.querySelectorAll('.modes button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+
+// ---------- net ----------
+const NET_KEY = 'nuyina.net';
+const netStore = (() => { try { return JSON.parse(localStorage.getItem(NET_KEY)) ?? {}; } catch { return {}; } })();
+const netSave = () => { try { localStorage.setItem(NET_KEY, JSON.stringify(netStore)); } catch { /* storage refused */ } };
+const netShown = () => netStore.fields ?? [NET.nav.sog, NET.nav.cog, NET.nav.hdg, NET.nav.lat, NET.nav.lon].filter(Boolean);
+const netWant = () => [...new Set([...Object.values(NET.nav), ...netShown()])];
+
+function netState(state, detail) {
+  const el = $('net-state');
+  const text = { off: 'off', connecting: 'connecting…', open: 'connected', live: 'live' }[state] ?? detail ?? state;
+  el.textContent = text;
+  el.className = 'net-state' + (state === 'live' ? ' live' : ['quiet', 'closed', 'error'].includes(state) ? ' bad' : '');
+  el.title = detail ?? '';
+}
+// a value as the server sent it, without spurious digits: latitude and longitude
+// to 5 decimals (about a metre), others to 2 (3 figures below 1), epoch timestamps as times
+function netFmt(name, v) {
+  if (typeof v === 'number' && /timestamp$/i.test(name) && v > 1e9) return new Date(v * 1000).toISOString().slice(11, 19) + ' UTC';
+  if (typeof v !== 'number') return v === null || v === undefined ? '–' : String(v);
+  if (!Number.isFinite(v)) return '–';
+  const a = Math.abs(v);
+  if (/(latitude|longitude)$/i.test(name)) return String(+v.toFixed(5));
+  return a >= 1e5 ? v.toFixed(0) : a >= 1000 ? String(+v.toFixed(1)) : a >= 1 ? String(+v.toFixed(2)) : String(+v.toPrecision(3));
+}
+const netUnit = (name) => { const m = NET.meta[name]; const u = m && typeof m === 'object' ? (m.units ?? m.unit) : null; return typeof u === 'string' && u ? u : ''; };
+// one fixed row per chosen field; values change in place
+function netRows() {
+  const box = $('net-values');
+  box.replaceChildren();
+  NET.cells = {};
+  for (const name of netShown()) {
+    const k = document.createElement('span'), v = document.createElement('span');
+    k.className = 'k'; v.className = 'v';
+    k.textContent = name.split(':').pop();
+    k.title = name;
+    box.append(k, v);
+    NET.cells[name] = v;
+  }
+  netValues();
+}
+function netValues() {
+  for (const [name, el] of Object.entries(NET.cells)) {
+    const r = NET.vals[name];
+    const u = netUnit(name);
+    el.innerHTML = '';
+    el.append(r ? netFmt(name, r.v) : '–');
+    if (u) { const sm = document.createElement('small'); sm.textContent = ' ' + u; el.append(sm); }
+    const old = r && NET.latest - r.t > 30e3;
+    el.classList.toggle('old', !!old);
+    el.title = r ? `at ${new Date(r.t).toISOString().slice(11, 19)} UTC` + (old ? ', not updated since' : '') : '';
+  }
+}
+function netList() {
+  const names = NET.names ?? [];
+  $('net-n').textContent = NET.names ? `(${names.length} on the server)` : '(connect to list them)';
+  const f = $('net-filter').value.trim().toLowerCase(), shown = new Set(netShown());
+  const box = $('net-list');
+  box.replaceChildren();
+  for (const name of names) {
+    if (f && !name.toLowerCase().includes(f)) continue;
+    const lab = document.createElement('label'), cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = shown.has(name);
+    cb.addEventListener('change', () => {
+      const cur = netShown().filter((n) => n !== name);
+      if (cb.checked) cur.push(name);
+      netStore.fields = cur;
+      netSave();
+      netRows();
+      NET.client?.subscribe(netWant());
+      if (cb.checked) NET.client?.describe([name]);
+    });
+    lab.title = name;
+    const tx = document.createElement('span');
+    tx.textContent = name;
+    lab.append(cb, tx);
+    box.append(lab);
+  }
+}
+function netData(d) {
+  for (const name of Object.keys(d)) {
+    const r = newestOf(d, name);
+    if (r) { NET.vals[name] = r; if (r.t > NET.latest) NET.latest = r.t; }
+  }
+  const n = NET.nav, la = NET.vals[n.lat], lo = NET.vals[n.lon];
+  if ((n.lat in d || n.lon in d) && la && lo && Number.isFinite(la.v) && Number.isFinite(lo.v) && Math.abs(la.v) <= 90 && Math.abs(lo.v) <= 360) {
+    const num = (k) => (Number.isFinite(NET.vals[n[k]]?.v) ? NET.vals[n[k]].v : null);
+    NET.fix = { t: Math.max(la.t, lo.t), lat: la.v, lon: lo.v > 180 ? lo.v - 360 : lo.v, hdg: num('hdg'), cog: num('cog'), sog: num('sog') };
+    NET.fixRx = Date.now();
+    if (Date.now() - NET.lastMap > 5000) shipChanged();
+  }
+  netValues();
+}
+function netConnect(url) {
+  NET.client?.close();
+  NET.client = null;
+  if (location.protocol === 'https:' && /^ws:/i.test(url)) { netState('error', 'this page is https and cannot open ws://'); return; }
+  if (!/^wss?:\/\//i.test(url)) { netState('error', 'the address starts ws:// (or wss://)'); return; }
+  netStore.url = url; netStore.on = true; netSave();
+  const c = (NET.client = new Rvdas(url, {
+    onStatus: netState,
+    onData: netData,
+    onFields: (names) => {
+      NET.names = names;
+      const nav = navFields(names);
+      const changed = JSON.stringify(nav) !== JSON.stringify(NET.nav);
+      NET.nav = nav;
+      if (!netStore.fields) netRows();
+      if (changed) c.subscribe(netWant());
+      c.describe(netShown());
+      netList();
+    },
+    onDescribe: (meta) => { Object.assign(NET.meta, meta); netValues(); },
+  }));
+  c.subscribe(netWant());
+  c.connect();
+  $('net-go').textContent = 'disconnect';
+}
+function netDisconnect() {
+  NET.client?.close();
+  NET.client = null;
+  netStore.on = false; netSave();
+  $('net-go').textContent = 'connect';
+  shipChanged();
+}
+if (location.protocol === 'http:') {
+  $('net').hidden = false;
+  $('net-url').value = netStore.url ?? '';
+  netRows();
+  netList();
+  $('net-go').addEventListener('click', () => (NET.client ? netDisconnect() : netConnect($('net-url').value.trim())));
+  $('net-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') netConnect($('net-url').value.trim()); });
+  $('net-filter').addEventListener('input', netList);
+  if (netStore.url && netStore.on) netConnect(netStore.url);
+}
 
 // ---------- start ----------
 async function start() {
@@ -539,7 +703,7 @@ async function start() {
   if (v) await selectVoyage(v, { keepDay: !!want });
   if (S.mode === '3d') setMode('3d');
   setInterval(pollShip, 2 * 60e3);
-  setInterval(showLive, 30e3);
+  setInterval(shipChanged, 30e3);
   // new sea ice appears once a day: look every 30 minutes, follow it if on the latest day
   setInterval(async () => {
     const si = S.seaice;

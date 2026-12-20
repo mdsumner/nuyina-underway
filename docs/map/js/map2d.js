@@ -338,6 +338,15 @@ export class Map2D {
     const { ctx } = this;
     const p = this.ship;
     const [sx, sy] = this.toScreen(...p.xy);
+    if (p.tail) {
+      const [tx, ty] = this.toScreen(...fwd(p.tail[0], p.tail[1]));
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = 'rgba(239,239,239,0.85)';
+      ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(sx, sy); ctx.stroke();
+      ctx.restore();
+    }
     let ang = 0;
     if (p.heading !== null && p.heading !== undefined) {
       const h = (p.heading * Math.PI) / 180, e = 0.05;

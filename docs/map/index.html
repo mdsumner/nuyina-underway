@@ -72,6 +72,17 @@
       <p class="prov" id="track-prov">…</p>
     </section>
 
+    <section id="net" hidden>
+      <h2>Ship's network <span class="net-state" id="net-state">off</span></h2>
+      <div class="net-row"><input id="net-url" type="text" placeholder="ws://host:port" spellcheck="false" autocomplete="off" aria-label="data server address"><button id="net-go">connect</button></div>
+      <p class="note">An OpenRVDAS data server aboard: the ship's position each second, and any of its fields below. The address stays in this browser.</p>
+      <div class="net-values" id="net-values"></div>
+      <details class="net-pick" id="net-pick"><summary>Fields to show <span id="net-n"></span></summary>
+        <input type="search" id="net-filter" placeholder="filter, e.g. wind" aria-label="filter fields">
+        <div class="net-list" id="net-list"></div>
+      </details>
+    </section>
+
     <section id="fc">
       <h2>Weather forecast <span class="fc-models" role="group" aria-label="model"><button data-m="ecmwf" aria-pressed="true">ECMWF</button><button data-m="gfs" aria-pressed="false">GFS</button></span></h2>
       <div class="fc-where"><label class="field">At <select id="fc-where"></select></label><button id="fc-pick" class="only2d" title="click a place on the map for its forecast">pick on map</button></div>
