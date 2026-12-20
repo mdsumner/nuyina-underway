@@ -110,6 +110,16 @@ const winLabel = () => WINDOWS.find(([m]) => m === S.win)[1];
 // trail detail: every record up to 3 days, every 10 minutes up to 14, else the hourly season
 const stepFor = (win) => (win <= 4320 ? 1 : win <= 20160 ? 10 : 60);
 const fmt = (ms) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+// "local" time, shown beside UTC: Hobart for now
+const LOCAL_TZ = 'Australia/Hobart', LOCAL_NAME = 'Hobart';
+const localFmt = new Intl.DateTimeFormat('en-AU', { timeZone: LOCAL_TZ, year: 'numeric', month: '2-digit',
+  day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short' });
+// time of day, with the local date only when it is not the UTC date
+const fmtLocal = (ms) => {
+  const p = Object.fromEntries(localFmt.formatToParts(ms).map((x) => [x.type, x.value]));
+  const day = `${p.year}-${p.month}-${p.day}`;
+  return `${day === fmt(ms).slice(0, 10) ? '' : day + ' '}${p.hour}:${p.minute} ${p.timeZoneName} ${LOCAL_NAME}`;
+};
 const wrap = (lon) => ((lon + 540) % 360) - 180;
 const fmtPos = (p) => {
   const lon = wrap(p.lon);
@@ -225,7 +235,7 @@ function renderLive(fit) {
   const p = S.live.at(-1);
   if (!p) { $('status').textContent = `no positions in the last ${winLabel()}`; return; }
   popup = `Nuyina<br>${fmt(p.t)} UTC`;
-  $('status').innerHTML = `<b>${fmtPos(p)}</b><br>${fmt(p.t)} UTC (${ago(p.t)} ago)` +
+  $('status').innerHTML = `<b>${fmtPos(p)}</b><br>${fmt(p.t)} UTC (${fmtLocal(p.t)}, ${ago(p.t)} ago)` +
     `<br>${codeLabel(p.code)}` +
     `<br><span class="muted">updates every 2 minutes</span> · <a href="../map/">sea ice now</a>`;
   showLegend();
