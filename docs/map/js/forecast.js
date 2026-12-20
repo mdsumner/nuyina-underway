@@ -77,12 +77,19 @@ export const beaufort = (kn) => { let b = 0; while (b < BF.length && kn >= BF[b]
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const pad = (n) => String(n).padStart(2, '0');
-const utcLabel = (ms) => { const d = new Date(ms); return `${DOW[d.getUTCDay()]} ${d.getUTCDate()} ${MON[d.getUTCMonth()]} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`; };
+const utcLabel = (ms) => { const d = new Date(ms); return `${DOW[d.getUTCDay()]} ${d.getUTCDate()} ${MON[d.getUTCMonth()]} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`; };
 const hobartFmt = new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Hobart', hour: '2-digit', minute: '2-digit',
-  weekday: 'short', hourCycle: 'h23', timeZoneName: 'short' });
+  weekday: 'short', day: 'numeric', month: 'short', hourCycle: 'h23', timeZoneName: 'short' });
 const hobart = (ms) => {
   const p = Object.fromEntries(hobartFmt.formatToParts(ms).map((x) => [x.type, x.value]));
-  return `${p.weekday} ${p.hour}:${p.minute} ${p.timeZoneName} Hobart`;
+  return `${p.weekday} ${p.day} ${p.month} ${p.hour}:${p.minute} ${p.timeZoneName}`;
+};
+const hhmm = (ms) => { const d = new Date(ms); return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`; };
+// hours from now, as now, +6 h, −18 h, +3 d 4 h
+const fromNow = (h) => {
+  if (h === 0) return 'now';
+  const a = Math.abs(h), sg = h > 0 ? '+' : '−';
+  return a < 24 ? `${sg}${a} h` : `${sg}${Math.floor(a / 24)} d` + (a % 24 ? ` ${a % 24} h` : '');
 };
 const f1 = (x) => (Number.isFinite(x) ? x.toFixed(1) : '–');
 const f0 = (x) => (Number.isFinite(x) ? Math.round(x).toString() : '–');
@@ -107,9 +114,9 @@ function stepFor(lo, hi, n) {
 // pressure tendency over 3 hours, in the terms of marine forecasts
 function tendency(dp) {
   const a = Math.abs(dp), dir = dp > 0 ? 'rising' : 'falling';
-  const word = a < 0.1 ? 'steady' : a < 1.6 ? `${dir} slowly` : a < 3.6 ? dir : a < 6 ? `${dir} quickly` : `${dir} very rapidly`;
-  return a < 0.1 ? word : `${word} (${dp > 0 ? '+' : '−'}${a.toFixed(1)} hPa in 3 h)`;
+  return a < 0.1 ? 'steady' : a < 1.6 ? `${dir} slowly` : a < 3.6 ? dir : a < 6 ? `${dir} quickly` : `${dir} very rapidly`;
 }
+const signed = (x) => (Math.abs(x) < 0.05 ? '0.0' : (x > 0 ? '+' : '−') + Math.abs(x).toFixed(1));
 const C1 = '#338ced', C2 = '#e76624'; // categorical slots 1 and 2 (dark steps)
 const SHIP = '#efefef'; // the ship's own readings: ink, apart from the models' hues
 const HOUR = 3600e3;
@@ -204,7 +211,7 @@ export class ForecastView {
       const sy = (v) => H - bot - ((v - y0) / (y1 - y0)) * (H - bot - top);
       // days (00 UTC), labelled where there is room
       const dayW = (86400e3 / (t1 - t0)) * (W - M.l - M.r);
-      const every = dayW >= 34 ? 1 : 2;
+      const every = dayW >= 46 ? 1 : 2; // room for "Wed 23" and a gap
       for (let d = Math.ceil(t0 / 86400e3) * 86400e3, k = 0; d <= t1; d += 86400e3, k++) {
         el('line', { x1: sx(d), x2: sx(d), y1: top, y2: H - bot, class: 'fc-day' }, svg);
         if (k % every === 0 && sx(d) + 14 < W) {
@@ -256,6 +263,7 @@ export class ForecastView {
       hit.addEventListener('pointerdown', move);
       hit.addEventListener('pointerleave', () => this.hover(null, sx));
     }
+    this.buildReadout(!!o);
     if (o && panels.some((p) => p.series.some((s) => s.t))) {
       const n = document.createElement('p');
       n.className = 'note fc-note';
@@ -280,57 +288,89 @@ export class ForecastView {
       });
       if (show) { c.line.setAttribute('x1', sx(t[i])); c.line.setAttribute('x2', sx(t[i])); }
     }
-    this.readout.innerHTML = this.describe(i ?? this.nowIndex(), i === null);
+    this.fill(i ?? this.nowIndex(), i === null);
   }
 
-  // the values at one hour, in words; at now, also the next 24 hours' highs
-  describe(i, isNow) {
-    const { t } = this.data, m = this.m;
-    const L = [];
-    L.push(`<b>${isNow ? 'Now' : utcLabel(t[i])}</b> <span class="dim">· ${isNow ? utcLabel(t[i]) + ' · ' : ''}${hobart(t[i])}</span>`);
-    if (Number.isFinite(m.wind[i])) {
-      L.push(`Wind <b>${f0(m.wind[i])} kn</b> from ${compass(m.dir[i])} (${f0(m.dir[i])}°), Beaufort ${beaufort(m.wind[i])}, gusts ${f0(m.gust[i])} kn`);
-    }
-    // the ship's own reading: the newest, now; else one within half an hour
-    const ship = (key) => {
-      const r = isNow ? newest(this.obs, key) : nearest(this.obs, key, t[i], 0.5 * HOUR);
-      if (!r) return null;
-      const d = new Date(r.t);
-      return { v: r.v, when: Math.abs(r.t - t[i]) > 0.5 * HOUR ? ` at ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC` : '' };
+  // the readout: the same rows on one line each, whatever the hour, so nothing
+  // moves as the pointer crosses the charts; built once per render, then filled
+  buildReadout(ship) {
+    const R = this.readout, cells = (this.cells = {});
+    R.replaceChildren();
+    const span = (tag, cls, text = '') => { const e = document.createElement(tag); e.className = cls; e.textContent = text; return e; };
+    const row = (key, label, cls = '') => {
+      const c = { n: span('span', `n ${cls}`), u: span('span', `u ${cls}`), d: span('span', `d ${cls}`) };
+      R.append(span('span', `k ${cls}`, label), c.n, c.u, c.d);
+      cells[key] = c;
     };
-    const sw = ship('swh'), sp = ship('msl');
-    if (Number.isFinite(m.swh[i])) {
-      let s = `Waves <b>${f1(m.swh[i])} m</b>, ${f0(m.wper[i])} s from ${compass(m.wdir[i])}`;
-      if (Number.isFinite(m.swell[i])) s += `; swell ${f1(m.swell[i])} m, ${f0(m.sper[i])} s from ${compass(m.sdir[i])}`;
-      if (sw) s += `; <span class="ship">ship ${f1(sw.v)} m${sw.when}</span>`;
-      L.push(s);
-    } else if (sw) L.push(`Waves: <span class="ship">ship ${f1(sw.v)} m${sw.when}</span>`);
-    if (Number.isFinite(m.msl[i])) {
-      const j = Math.max(0, i - 3), dp = m.msl[i] - m.msl[j];
-      const tend = i - j === 3 && Number.isFinite(dp) ? `, ${tendency(dp)}` : '';
-      L.push(`Pressure <b>${f0(m.msl[i])} hPa</b>${tend}` + (sp ? `; <span class="ship">ship barometer ${f1(sp.v)} hPa${sp.when}</span>` : ''));
+    const wide = (key, label) => {
+      const w = span('span', 'w'), c = { a: span('span', ''), b: span('b', 'rel') };
+      w.append(c.a, c.b);
+      R.append(span('span', 'k', label), w);
+      cells[key] = c;
+    };
+    wide('utc', 'UTC');
+    wide('hob', 'Hobart');
+    row('wind', 'Wind');
+    row('gust', 'Gusts');
+    row('swh', 'Waves');
+    if (ship) row('shipSwh', 'ship', 'ship');
+    row('swell', 'Swell');
+    row('msl', 'Pressure');
+    if (ship) row('shipMsl', 'ship', 'ship');
+    row('tend', 'Tendency');
+    row('air', 'Air');
+    wide('next', 'Next 24 h');
+    cells.tend.d.title = 'the change in sea-level pressure over the 3 hours before';
+  }
+
+  // the values at hour i; at now (isNow), the ship's newest readings
+  fill(i, isNow) {
+    const { t } = this.data, m = this.m, c = this.cells, now = this.nowIndex();
+    const set = (key, n, u, d = '') => {
+      const x = c[key];
+      if (!x) return;
+      x.n.textContent = n; x.u.textContent = u; x.d.textContent = d;
+      if (key !== 'tend') x.d.title = d;
+    };
+    const ok = Number.isFinite;
+    c.utc.a.textContent = utcLabel(t[i]);
+    c.utc.b.textContent = fromNow(Math.round((t[i] - t[now]) / HOUR));
+    c.hob.a.textContent = hobart(t[i]);
+    c.hob.b.textContent = '';
+    set('wind', f0(m.wind[i]), 'kn', ok(m.wind[i]) ? `from ${compass(m.dir[i])} ${f0(m.dir[i])}°, force ${beaufort(m.wind[i])}` : '');
+    set('gust', f0(m.gust[i]), 'kn');
+    const noWaves = m.hasWaves ? '' : 'none in the model here';
+    set('swh', f1(m.swh[i]), 'm', ok(m.swh[i]) ? `${f0(m.wper[i])} s, from ${compass(m.wdir[i])}` : noWaves);
+    set('swell', f1(m.swell[i]), 'm', ok(m.swell[i]) ? `${f0(m.sper[i])} s, from ${compass(m.sdir[i])}` : noWaves);
+    set('msl', f0(m.msl[i]), 'hPa', 'sea level');
+    const j = i - 3, dp = j >= 0 ? m.msl[i] - m.msl[j] : NaN;
+    set('tend', ok(dp) ? signed(dp) : '–', 'hPa', ok(dp) ? `${tendency(dp)}, in 3 h` : '');
+    let air = '';
+    if (m.snow[i] >= 0.05) air = `snow ${f1(m.snow[i])} cm/h`;
+    else if (m.precip[i] >= 0.05) air = `rain ${f1(m.precip[i])} mm/h`;
+    else if (ok(m.precip[i])) air = 'dry';
+    set('air', f1(m.t2m[i]), '°C', air);
+    // the ship's own: the newest reading, now; else one within half an hour of the hour
+    for (const [key, k, u, fmt] of [['shipSwh', 'swh', 'm', f1], ['shipMsl', 'msl', 'hPa', f0]]) {
+      if (!c[key]) continue;
+      const r = isNow ? newest(this.obs, k) : nearest(this.obs, k, t[i], 0.5 * HOUR);
+      set(key, r ? fmt(r.v) : '–', u, r ? `at ${hhmm(r.t)}` : isNow ? 'none in the last day' : '');
     }
-    if (Number.isFinite(m.t2m[i])) {
-      let s = `Air <b>${f1(m.t2m[i])} °C</b>`;
-      if (m.snow[i] >= 0.05) s += `, snow ${f1(m.snow[i])} cm/h`;
-      else if (m.precip[i] >= 0.05) s += `, rain ${f1(m.precip[i])} mm/h`;
-      L.push(s);
-    }
-    if (isNow) {
-      const end = t[i] + 24 * 3600e3;
-      let w = -Infinity, g = -Infinity, h = -Infinity;
-      t.forEach((s, k) => {
-        if (s < t[i] || s > end) return;
-        if (m.wind[k] > w) w = m.wind[k];
-        if (m.gust[k] > g) g = m.gust[k];
-        if (m.swh[k] > h) h = m.swh[k];
-      });
-      const parts = [];
-      if (Number.isFinite(w)) parts.push(`wind to ${f0(w)} kn (Beaufort ${beaufort(w)}), gusts to ${f0(g)}`);
-      if (Number.isFinite(h)) parts.push(`waves to ${f1(h)} m`);
-      if (parts.length) L.push(`<span class="dim">Next 24 h:</span> ${parts.join(', ')}`);
-    }
-    return L.join('<br>');
+    // the highest of the next 24 hours from now, whatever the hour shown
+    const end = t[now] + 24 * HOUR;
+    let w = -Infinity, g = -Infinity, h = -Infinity;
+    t.forEach((s, k) => {
+      if (s < t[now] || s > end) return;
+      if (m.wind[k] > w) w = m.wind[k];
+      if (m.gust[k] > g) g = m.gust[k];
+      if (m.swh[k] > h) h = m.swh[k];
+    });
+    const parts = [];
+    if (ok(w)) parts.push(`max ${f0(w)} kn, gusts ${f0(g)}`);
+    if (ok(h)) parts.push(`waves ${f1(h)} m`);
+    c.next.a.textContent = parts.join(', ') || '–';
+    c.next.a.title = ok(w) ? `the highest wind (force ${beaufort(w)}), gusts and waves in the 24 hours from now` : '';
+    c.next.b.textContent = '';
   }
 
   csv() {

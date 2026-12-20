@@ -46,7 +46,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .live .dot { display: inline-block; width: 0.6em; height: 0.6em; border-radius: 50%; background: var(--accent); margin-right: 0.35em; }
 .live .stale { color: #f18a59; }
 
-main { position: relative; display: grid; grid-template-columns: 1fr 19em; min-height: 0; }
+main { position: relative; display: grid; grid-template-columns: 1fr 21em; min-height: 0; }
 .view { position: relative; min-height: 0; overflow: hidden; background: #0f1a23; }
 .view canvas { display: block; touch-action: none; cursor: grab; }
 .view canvas:active { cursor: grabbing; }
@@ -100,10 +100,21 @@ main { position: relative; display: grid; grid-template-columns: 1fr 19em; min-h
 .fc-age { color: var(--ink-2); font-size: 0.85em; margin: 0.35em 0 0; line-height: 1.4; }
 .fc-age.stale { color: #f18a59; }
 #fc-pick[aria-pressed="true"] { background: var(--ink); color: var(--plane); border-color: var(--ink); }
-.fc-readout { margin: 0.6em 0 0.3em; line-height: 1.45; font-size: 0.9em; font-variant-numeric: tabular-nums; min-height: 5.8em; }
-.fc-readout b { font-weight: 600; }
-.fc-readout .dim { color: var(--ink-2); }
-.fc-readout .ship { color: var(--ink); text-decoration: underline dotted var(--ink-2); text-underline-offset: 3px; }
+/* one line per row, fixed columns: the text never reflows as the hour changes */
+.fc-readout {
+  display: grid; grid-template-columns: max-content 3.2em 1.9em minmax(0, 1fr); column-gap: 0.4em;
+  margin: 0.6em 0 0.3em; line-height: 1.4; font-size: 0.9em; font-variant-numeric: tabular-nums;
+}
+.fc-readout > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.fc-readout .k, .fc-readout .u { color: var(--ink-2); }
+.fc-readout .n { text-align: right; font-weight: 600; }
+.fc-readout .w { grid-column: 2 / -1; display: flex; justify-content: space-between; gap: 0.6em; }
+.fc-readout .w > * { overflow: hidden; text-overflow: ellipsis; }
+.fc-readout .w .rel { font-weight: 600; flex: none; }
+.fc-readout .w .rel:empty { display: none; }
+.fc-readout .k.ship { padding-left: 0.9em; }
+.fc-readout .n.ship { text-decoration: underline dotted var(--ink-2); text-underline-offset: 3px; }
+.fc-readout .d.ship { color: var(--ink-2); }
 .fc-head { display: flex; gap: 0.8em; align-items: center; font-size: 0.8em; color: var(--ink); margin-top: 0.35em; }
 .fc-key { color: var(--ink-2); display: inline-flex; align-items: center; gap: 0.3em; }
 .fc-key i { display: inline-block; width: 0.9em; height: 2px; }
