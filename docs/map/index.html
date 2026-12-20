@@ -108,8 +108,11 @@
   <div class="chart-head">
     <h2>Sea surface temperature along the track</h2>
     <div class="chart-legend" id="chart-legend"></div>
-    <span class="chart-status" id="chart-status"></span>
-    <button id="chart-csv" title="download the plotted values as CSV">CSV</button>
+    <div class="chart-tools">
+      <button id="chart-mur" aria-pressed="false" title="read MUR for the day the ship was at each point: about 0.3 MB a day of the voyage, kept for the session">MUR on the ship's day</button>
+      <span class="chart-status" id="chart-status"></span>
+      <button id="chart-csv" title="download the plotted values as CSV">CSV</button>
+    </div>
   </div>
   <div id="chart-body"></div>
 </section>

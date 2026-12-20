@@ -58,6 +58,7 @@ function setUrl() {
   if (S.varKey !== 'sea_water_temperature') p.set('var', S.varKey);
   if (S.scene?.year) p.set('year', S.scene.year);
   if (!$('lay-sst').checked) p.set('sst', '0');
+  if (S.scene ? S.scene.murDay : qs.get('murday') === '1') p.set('murday', '1');
   history.replaceState(null, '', '?' + p.toString());
 }
 const isCurrent = (v) => v && S.ship && v.code === S.ship.code;
@@ -357,7 +358,8 @@ async function setMode(mode) {
     if (!S.scene) {
       try {
         const { Scene3D } = await import('./scene3d.js');
-        S.scene = new Scene3D($('view3d'), { year: Number(qs.get('year')) || null, onYear: setUrl, getDay: () => S.day, getMur: murOpen });
+        S.scene = new Scene3D($('view3d'), { year: Number(qs.get('year')) || null, onYear: setUrl, getDay: () => S.day, getMur: murOpen,
+          murDay: qs.get('murday') === '1', onMurDay: setUrl });
       } catch (e) {
         $('view3d').querySelector('.help3d').textContent = `3D needs WebGL, which this browser could not start (${e.message}).`;
         setUrl();

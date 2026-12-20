@@ -96,7 +96,7 @@ export class Mur {
 // longer track (live) reads only new days. pts: [{ lon, lat, t }]. Days not
 // (yet) in the index give NaN.
 const CROP_CELLS = 24e6; // cap on cells kept (int16: 48 MB)
-Mur.prototype.alongTrack = async function alongTrack(pts, { level = 0, onProgress = null, concurrency = 4 } = {}) {
+Mur.prototype.alongTrack = async function alongTrack(pts, { level = 0, onProgress = null, concurrency = 4, signal = null } = {}) {
   this.crops ??= new Map();
   const values = new Float32Array(pts.length).fill(NaN);
   const byDay = new Map();
@@ -128,7 +128,7 @@ Mur.prototype.alongTrack = async function alongTrack(pts, { level = 0, onProgres
   };
   const queue = days.slice();
   await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
-    while (queue.length) {
+    while (queue.length && !signal?.aborted) {
       const d = queue.shift();
       try { await one(d); } catch { done++; onProgress?.({ done, total: days.length, bytes, read }); }
     }

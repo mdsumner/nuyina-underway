@@ -42,9 +42,10 @@ Two kinds of read:
   the same calendar day in an earlier year. A ring, a line through the section
   and the date mark where the ship was on the day shown (the 2D map's ring).
   Under it, the ship's sea water temperature along the track against MUR on
-  the day the ship was at each point (full resolution, read day by day: about
-  0.3 MB a day, 17 MB for a 70-day voyage, kept for the session), MUR on the
-  day shown, and BRAN at the surface for up to three years, downloadable as
+  the day the ship was at each point (on the button "MUR on the ship's day",
+  which says what it would cost: full resolution, read day by day, about 0.3 MB
+  a day, 17 MB for a 54-day voyage, kept for the session), MUR on the day
+  shown, and BRAN at the surface for up to three years, downloadable as
   CSV.
 
 Sea water temperature has one fixed scale, −2 to 18 °C with a power stretch
@@ -76,7 +77,8 @@ so it rarely needs regenerating: `node scripts/map_voyages.mjs` (about 40 s).
 ## URL
 
 `?mode=3d&voyage=202526020&date=2025-12-14&var=sbe45_salinity&year=2024&sst=0`:
-every parameter optional (`sst=0` hides the MUR layer). Without `voyage` the page shows the voyage under way,
+every parameter optional (`sst=0` hides the MUR layer; `murday=1` turns on
+MUR on the ship's day in the 3D chart). Without `voyage` the page shows the voyage under way,
 or the latest one when the ship is in port.
 
 ## Files

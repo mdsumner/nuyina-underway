@@ -82,11 +82,13 @@ function sameDay(day, year) {
 }
 
 export class Scene3D {
-  constructor(el, { year = null, onYear, getDay, getMur = null } = {}) {
+  constructor(el, { year = null, onYear, getDay, getMur = null, murDay = false, onMurDay = null } = {}) {
     this.el = el;
     this.onYear = onYear;
     this.getDay = getDay;
     this.getMur = getMur;
+    this.murDay = murDay; // MUR on the ship's day in the chart: off until asked for (megabytes)
+    this.onMurDay = onMurDay;
     this.wantYear = year;
     this.year = null;
     this.exag = Number($('exag').value);
@@ -265,6 +267,7 @@ export class Scene3D {
       $(id).addEventListener('change', (e) => this.setLayers({ [key]: e.target.checked }));
     }
     $('chart-csv').addEventListener('click', () => this.downloadCsv());
+    $('chart-mur').addEventListener('click', () => this.setMurDay(!this.murDay));
     const c = this.renderer.domElement;
     let down = null;
     c.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; this.tipEl().hidden = true; });
@@ -693,27 +696,54 @@ export class Scene3D {
     this.applyVisibility();
   }
 
-  // MUR on each point's own day, for the chart (read once per day; see Mur.alongTrack)
+  // MUR on each point's own day, for the chart, on the button (read once per
+  // day and kept; see Mur.alongTrack)
+  setMurDay(on) {
+    this.murDay = on;
+    if (!on && this.murTrack && !this.murTrack.values) { this.murTrack.abort.abort(); this.murTrack = null; }
+    this.onMurDay?.();
+    if (on) this.loadMurTrack();
+    if (this.built && this.pts?.length) this.renderChart();
+  }
+
+  // the button's state, and while it is off what it would cost
+  murButton() {
+    const b = $('chart-mur'), st = $('chart-status');
+    b.setAttribute('aria-pressed', String(this.murDay));
+    b.disabled = !this.layers.sst;
+    if (!this.layers.sst) { st.textContent = ''; return; }
+    if (this.murDay) return; // loadMurTrack reports
+    const days = new Set((this.pts ?? []).map((p) => Math.floor(p.t / 86400e3))).size;
+    st.textContent = days ? `${days} days, about ${Math.max(1, Math.round(days * 0.33))} MB` : '';
+  }
+
   async loadMurTrack() {
-    if (!this.getMur || !this.layers.sst || !this.pts?.length) return;
+    if (!this.murDay || !this.getMur || !this.layers.sst || !this.pts?.length) return;
     const pts = this.pts;
     const key = `${this.trackKey}|${pts.length}|${pts[pts.length - 1].t}`;
-    if (this.murTrack?.key === key) return;
-    const job = (this.murTrack = { key, values: null });
     const st = $('chart-status');
-    st.textContent = 'MUR, ship\'s day: opening the index…';
+    if (this.murTrack?.key === key) {
+      if (this.murTrack.values) st.textContent = this.murTrack.note;
+      return;
+    }
+    this.murTrack?.abort?.abort();
+    const job = (this.murTrack = { key, values: null, abort: new AbortController() });
+    st.textContent = 'opening the MUR index…';
     let mur;
     try { mur = await this.getMur(); } catch (e) {
       if (job === this.murTrack) { st.textContent = `MUR index unavailable: ${e.message}`; this.murTrack = null; }
       return;
     }
+    if (job !== this.murTrack) return;
     const res = await mur.alongTrack(pts, {
-      onProgress: (p) => { if (job === this.murTrack) st.textContent = `MUR, ship's day: ${p.done} of ${p.total} days, ${(p.bytes / 1e6).toFixed(1)} MB`; },
+      signal: job.abort.signal,
+      onProgress: (p) => { if (job === this.murTrack) st.textContent = `${p.done} of ${p.total} days, ${(p.bytes / 1e6).toFixed(1)} MB`; },
     });
     if (job !== this.murTrack) return;
     job.values = res.values;
-    st.textContent = `MUR, ship's day: ${res.days} days at 0.01°` +
-      (res.bytes ? `, ${(res.bytes / 1e6).toFixed(1)} MB` : '') + (res.missing ? `; ${res.missing} not in MUR yet` : '');
+    job.note = `${res.days} days at 0.01°` + (res.bytes ? `, ${(res.bytes / 1e6).toFixed(1)} MB` : ', already read') +
+      (res.missing ? `; ${res.missing} not in MUR yet` : '');
+    st.textContent = job.note;
     this.renderChart();
   }
 
@@ -722,8 +752,9 @@ export class Scene3D {
     const pts = this.pts, surf = this.surf || [];
     const series = [{ name: 'Nuyina underway', color: SERIES[0], width: 2, values: pts.map((p) => p.v?.[SST] ?? NaN) }];
     this.chartSst = this.sst;
+    this.murButton();
     const own = this.murTrack?.values;
-    if (this.layers.sst && own && own.length === pts.length) {
+    if (this.murDay && this.layers.sst && own && own.length === pts.length) {
       series.push({ name: 'MUR, ship\'s day', csv: 'MUR_ship_day', ownDay: true, color: SERIES[1], width: 2, values: Array.from(own) });
     }
     if (this.sst && this.layers.sst) {
