@@ -180,6 +180,10 @@ export class Map2D {
 
   setShip(p) { this.ship = p ? { ...p, xy: fwd(p.lon, p.lat) } : null; this.redraw(); }
   setMarker(p) { this.marker = p ? { ...p, xy: fwd(p.lon, p.lat) } : null; this.redraw(); }
+  // a place picked for the forecast (not the ship's), drawn as a cross
+  setPlace(p) { this.place = p ? { ...p, xy: fwd(p.lon, p.lat) } : null; this.redraw(); }
+  // the next click (not a drag) on the map calls fn(lon, lat); null cancels
+  pick(fn) { this.onPick = fn; this.canvas.parentElement.classList.toggle('picking', !!fn); }
   setLayers(l) { Object.assign(this.layers, l); this.redraw(); }
 
   redraw() {
@@ -231,6 +235,7 @@ export class Map2D {
     if (this.layers.track) this.drawTrack();
     if (this.layers.stations) this.drawStations();
     this.drawMarker();
+    this.drawPlace();
     this.drawShip();
   }
 
@@ -317,6 +322,17 @@ export class Map2D {
     ctx.beginPath(); ctx.arc(sx, sy, 7, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
   }
 
+  drawPlace() {
+    if (!this.place) return;
+    const { ctx } = this;
+    const [sx, sy] = this.toScreen(...this.place.xy);
+    ctx.lineCap = 'round';
+    for (const [w, c] of [[5, 'rgba(11,11,11,0.85)'], [2, '#efefef']]) {
+      ctx.lineWidth = w; ctx.strokeStyle = c;
+      ctx.beginPath(); ctx.moveTo(sx - 7, sy); ctx.lineTo(sx + 7, sy); ctx.moveTo(sx, sy - 7); ctx.lineTo(sx, sy + 7); ctx.stroke();
+    }
+  }
+
   drawShip() {
     if (!this.ship) return;
     const { ctx } = this;
@@ -368,14 +384,25 @@ export class Map2D {
   bind() {
     const c = this.canvas;
     const ptrs = new Map();
-    let last = null;
+    let last = null, down = null;
     c.addEventListener('pointerdown', (e) => {
       c.setPointerCapture(e.pointerId);
       ptrs.set(e.pointerId, [e.offsetX, e.offsetY]);
+      down = ptrs.size === 1 ? [e.offsetX, e.offsetY] : null;
       last = null;
       this.hideTip();
     });
-    const end = (e) => { ptrs.delete(e.pointerId); last = null; };
+    const end = (e) => {
+      // a click, not a drag: a pick, if one is asked for
+      if (e.type === 'pointerup' && this.onPick && down && Math.hypot(e.offsetX - down[0], e.offsetY - down[1]) < 5) {
+        const [lon, lat] = lonlatOf(...this.toMap(e.offsetX, e.offsetY));
+        const fn = this.onPick;
+        this.pick(null);
+        fn(lon, lat);
+      }
+      down = null;
+      ptrs.delete(e.pointerId); last = null;
+    };
     c.addEventListener('pointerup', end);
     c.addEventListener('pointercancel', end);
     c.addEventListener('pointermove', (e) => {

@@ -10,6 +10,7 @@ A static page (no server, no build step) that reads, in the browser:
 | Ship position and underway data | AAD GeoServer WFS `underway:nuyina_underway` | the WFS, live |
 | Sea surface temperature, daily, 0.01° | GHRSST MUR v4.1 L4 (NASA JPL) | its STAC GeoParquet index `ghrsst-mur-v2/ghrsst-mur-v2.parquet` (one row a day), then the day's `analysed_sst` Cloud-Optimized GeoTIFF on source.coop |
 | Sea floor and land | GEBCO 2026 | its Cloud-Optimized GeoTIFF `gebco/GEBCO_2026.tif` on source.coop |
+| Weather forecast, hourly, 7 days | ECMWF IFS 0.25° with Météo-France MFWAM waves, or NOAA GFS with WAVEWATCH III waves | [Open-Meteo](https://open-meteo.com/) (CC BY 4.0): its forecast and marine APIs for one place, a few kB, with both model pairs in two requests |
 | Ocean temperature, 51 levels | Bluelink ReANalysis BRAN2023 (BRAN2020 before 2010) at NCI | the source.coop index `ausantarctic-scratch/bluelink/bluelink-daily-temp` |
 
 Two kinds of read:
@@ -30,6 +31,15 @@ Two kinds of read:
   `relay.ace-eco-stats.cloud.edu.au` named in the store's remap rules.
 
 ## Modes
+
+Both modes have a **weather forecast** in the side panel: at the ship (or a
+station, or a place picked on the 2D map), the next 7 days of wind and gusts,
+waves and swell, and pressure, with direction arrows; the values now, the next
+24 hours' highs and the pressure tendency in words; hover for any hour (UTC and
+Hobart). ECMWF or GFS at a click, a CSV, and a link to the same place in
+Windy. Read again when the ship has moved 20 km or after 30 minutes. At the
+ship, later days are for where the ship is now. MFWAM has no waves in sea
+ice; WAVEWATCH III (GFS) has.
 
 - **Map**: the sea ice grid's own CRS (EPSG:3976) on a canvas, one cell per
   grid cell, over MUR sea surface temperature for the same day (8 km cells to
@@ -78,7 +88,8 @@ so it rarely needs regenerating: `node scripts/map_voyages.mjs` (about 40 s).
 
 `?mode=3d&voyage=202526020&date=2025-12-14&var=sbe45_salinity&year=2024&sst=0`:
 every parameter optional (`sst=0` hides the MUR layer; `murday=1` turns on
-MUR on the ship's day in the 3D chart). Without `voyage` the page shows the voyage under way,
+MUR on the ship's day in the 3D chart; `wx=Casey` or `wx=-60.5,120` puts the
+forecast at a station or a place, `wxm=gfs` picks GFS). Without `voyage` the page shows the voyage under way,
 or the latest one when the ship is in port.
 
 ## Files
@@ -87,7 +98,8 @@ or the latest one when the ship is in port.
 |---|---|
 | `js/refs.js` | flat byte-reference store reader |
 | `js/seaice.js` | ASI days: index, then Bremen past its end |
-| `js/mur.js` | MUR days from the STAC GeoParquet index; a day's overview band from its COG |
+| `js/mur.js` | MUR days from the STAC GeoParquet index; a day's overview band from its COG; MUR along a track, day by day |
+| `js/forecast.js` | Open-Meteo forecast at a place, and its panel (three small charts and a readout) |
 | `js/underway.js` | WFS: latest position, tracks (10-minute steps on the server), positions only (for `docs/now/`, hourly for a whole season), voyages, quality screens |
 | `js/map2d.js` | canvas map |
 | `js/scene3d.js`, `js/bathy.js`, `js/bran.js`, `js/chart.js` | 3D view, GEBCO COG sampler, BRAN section, SVG chart |

@@ -88,6 +88,34 @@ main { position: relative; display: grid; grid-template-columns: 1fr 19em; min-h
 .prov b { color: var(--ink); font-weight: 600; }
 .prov .warn { color: #f18a59; }
 .note { color: var(--ink-2); margin: 0.3em 0 0.6em; line-height: 1.4; }
+.fc-models { display: inline-flex; }
+.fc-models button { font-size: 0.82em; font-weight: 400; border-radius: 0; padding: 0.15em 0.5em; }
+.fc-models button:first-child { border-radius: 4px 0 0 4px; }
+.fc-models button:last-child { border-radius: 0 4px 4px 0; border-left: none; }
+.fc-models button[aria-pressed="true"] { background: var(--ink); color: var(--plane); border-color: var(--ink); }
+.fc-where { display: flex; align-items: center; gap: 0.5em; flex-wrap: wrap; }
+.fc-where .field { flex: 1 1 auto; min-width: 0; }
+.fc-where select { flex: 1 1 auto; min-width: 0; max-width: 100%; }
+#fc-pick { font-size: 0.85em; }
+#fc-pick[aria-pressed="true"] { background: var(--ink); color: var(--plane); border-color: var(--ink); }
+.fc-readout { margin: 0.6em 0 0.3em; line-height: 1.45; font-size: 0.9em; font-variant-numeric: tabular-nums; min-height: 5.8em; }
+.fc-readout b { font-weight: 600; }
+.fc-readout .dim { color: var(--ink-2); }
+.fc-head { display: flex; gap: 0.8em; align-items: center; font-size: 0.8em; color: var(--ink); margin-top: 0.35em; }
+.fc-key { color: var(--ink-2); display: inline-flex; align-items: center; gap: 0.3em; }
+.fc-key i { display: inline-block; width: 0.9em; height: 2px; }
+.fc-chart { display: block; touch-action: pan-y; }
+.fc-chart .fc-grid { stroke: var(--line); stroke-width: 1; }
+.fc-chart .fc-day { stroke: var(--line); stroke-width: 1; }
+.fc-chart .fc-now { stroke: var(--ink); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0.75; }
+.fc-chart .fc-cross { stroke: var(--ink-2); stroke-width: 1; }
+.fc-chart .fc-tick { fill: var(--ink-2); font-size: 9.5px; font-variant-numeric: tabular-nums; }
+.fc-chart .fc-arrow { fill: var(--ink-2); }
+.fc-chart .fc-empty { fill: var(--ink-2); font-size: 10.5px; }
+.fc-note { font-size: 0.85em; margin-top: 0.4em; }
+.fc-links { display: flex; align-items: center; justify-content: space-between; margin: 0.4em 0 0; }
+.fc-links button { font-size: 0.8em; }
+.view.picking canvas { cursor: crosshair; }
 .sources ul { margin: 0; padding-left: 1.1em; color: var(--ink-2); line-height: 1.45; }
 .sources li { margin-bottom: 0.3em; }
 .years { display: flex; flex-wrap: wrap; gap: 0.35em; margin: 0.3em 0 0.5em; }

@@ -72,6 +72,16 @@
       <p class="prov" id="track-prov">…</p>
     </section>
 
+    <section id="fc">
+      <h2>Weather forecast <span class="fc-models" role="group" aria-label="model"><button data-m="ecmwf" aria-pressed="true">ECMWF</button><button data-m="gfs" aria-pressed="false">GFS</button></span></h2>
+      <div class="fc-where"><label class="field">At <select id="fc-where"></select></label><button id="fc-pick" class="only2d" title="click a place on the map for its forecast">pick on map</button></div>
+      <p class="fc-readout" id="fc-readout">…</p>
+      <div id="fc-charts"></div>
+      <p class="note fc-note">Arrows point downwind (the way the wind blows and the waves travel). Day lines at 00 UTC; the dashed line is now.</p>
+      <p class="prov" id="fc-prov">…</p>
+      <p class="fc-links"><a id="fc-windy" target="_blank" rel="noopener">Open in Windy</a><button id="fc-csv" title="download this forecast as CSV">CSV</button></p>
+    </section>
+
     <section class="only3d" hidden>
       <h2>Ocean below the track</h2>
       <p class="note">Bluelink ReANalysis (BRAN2023) potential temperature on the same calendar day in an earlier year, sampled along the track to the sea floor. Isotherms at −1, 0, 1, 2, 3, 4, 6, 8, 10, 12 and 15 °C.</p>
@@ -97,6 +107,7 @@
         <li>Track: <a href="https://data.aad.gov.au/geoserver/ows?service=WFS&amp;version=2.0.0&amp;request=GetCapabilities">AAD underway WFS</a>, live</li>
         <li>Ocean: <a href="https://research.csiro.au/bluelink/">Bluelink BRAN2023</a> (CSIRO, Bureau of Meteorology, Defence) at NCI, via its <a href="https://data.source.coop/ausantarctic/ausantarctic-scratch/bluelink/bluelink-daily-temp/stac/collection.json">source.coop index</a></li>
         <li>Sea surface temperature: <a href="https://podaac.jpl.nasa.gov/dataset/MUR-JPL-L4-GLOB-v4.1">GHRSST MUR v4.1</a> (NASA JPL), Cloud-Optimized GeoTIFFs on <a href="https://source.coop/ausantarctic/ghrsst-mur-v2">source.coop</a>, found through its <a href="https://data.source.coop/ausantarctic/ghrsst-mur-v2/ghrsst-mur-v2.parquet">index</a></li>
+        <li>Weather: <a href="https://open-meteo.com/">Open-Meteo</a> (CC BY 4.0), from <a href="https://www.ecmwf.int/en/forecasts/datasets/open-data">ECMWF open data</a>, <a href="https://www.meteo.fr/">Météo-France</a> MFWAM and NOAA GFS and WAVEWATCH III</li>
         <li>Sea floor: <a href="https://www.gebco.net/">GEBCO 2026</a>, its <a href="https://data.source.coop/ausantarctic/gebco/GEBCO_2026.tif">Cloud-Optimized GeoTIFF</a> on source.coop; not for navigation</li>
       </ul>
       <p class="note">Science-dev work, not an official Australian Antarctic Division product. <a href="https://github.com/mdsumner/nuyina-underway/tree/main/docs/map">Code</a>.</p>

@@ -3,6 +3,7 @@ import * as uw from './underway.js';
 import { Map2D, fmtLat, fmtLon, fmtTime, fwd } from './map2d.js';
 import { ICE_GRADIENT, VALUE_GRADIENT, scaleTicks, valueLut } from './colors.js';
 import { Mur, sampler, MUR_INDEX } from './mur.js';
+import { forecast, ForecastView, MODELS, windyUrl } from './forecast.js';
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -38,6 +39,16 @@ $('sst-bar').style.background = VALUE_GRADIENT;
 $('sst-ticks').innerHTML = tickSpans(scaleTicks(SSTV.domain[0], SSTV.domain[1], SSTV.gamma, SSTV.ticks));
 map.setLayers({ sst: $('lay-sst').checked });
 
+// the weather forecast: at the ship, a station, or a place picked on the map
+const FC = { view: new ForecastView($('fc-charts'), $('fc-readout')), where: 'ship', place: null, name: null,
+  data: null, abort: null, model: MODELS[qs.get('wxm')] ? qs.get('wxm') : 'ecmwf' };
+{
+  const w = qs.get('wx'), ll = (w ?? '').split(',').map(Number);
+  const st = uw.STATIONS.find((s) => s.name.toLowerCase() === (w ?? '').toLowerCase());
+  if (st) FC.where = st.name;
+  else if (ll.length === 2 && ll.every(Number.isFinite) && Math.abs(ll[0]) <= 90) { FC.where = 'place'; FC.place = { lat: ll[0], lon: ll[1] }; }
+}
+
 // ---------- helpers ----------
 function quantile(xs, q) {
   if (!xs.length) return null;
@@ -59,6 +70,8 @@ function setUrl() {
   if (S.scene?.year) p.set('year', S.scene.year);
   if (!$('lay-sst').checked) p.set('sst', '0');
   if (S.scene ? S.scene.murDay : qs.get('murday') === '1') p.set('murday', '1');
+  if (FC.where !== 'ship') p.set('wx', FC.where === 'place' ? `${FC.place.lat.toFixed(3)},${FC.place.lon.toFixed(3)}` : FC.where);
+  if (FC.model !== 'ecmwf') p.set('wxm', FC.model);
   history.replaceState(null, '', '?' + p.toString());
 }
 const isCurrent = (v) => v && S.ship && v.code === S.ship.code;
@@ -83,6 +96,7 @@ async function pollShip() {
     map.setShip(p);
     S.scene?.setShip(p);
     showLive();
+    refreshForecast();
     // the current voyage grows: fetch what is new since the last point
     if (prev && isCurrent(S.voyage) && S.track.length) {
       const last = S.track[S.track.length - 1].t;
@@ -95,6 +109,101 @@ async function pollShip() {
     $('live').textContent = 'underway feed unavailable: ' + e.message;
   }
 }
+
+// ---------- weather forecast ----------
+function fillWhere() {
+  const opts = [['ship', 'the ship'], ...uw.STATIONS.map((s) => [s.name, s.name])];
+  if (FC.place) opts.push(['place', `${fmtLat(FC.place.lat)} ${fmtLon(FC.place.lon)}`]);
+  $('fc-where').innerHTML = opts.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+  $('fc-where').value = FC.where;
+}
+function fcPoint() {
+  if (FC.where === 'ship') return S.ship ? { lat: S.ship.lat, lon: S.ship.lon, name: 'the ship' } : null;
+  if (FC.where === 'place') return FC.place ? { ...FC.place, name: 'the place picked' } : null;
+  const st = uw.STATIONS.find((s) => s.name === FC.where);
+  return st ? { lat: st.lat, lon: st.lon, name: st.name } : null;
+}
+const distKm = (a, b, c, d) => {
+  const r = Math.PI / 180, h = Math.sin(((c - a) * r) / 2) ** 2 + Math.cos(a * r) * Math.cos(c * r) * Math.sin(((d - b) * r) / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(h));
+};
+// read again when the place changes, the ship has moved 20 km, or the last read is 30 minutes old
+async function refreshForecast(force = false) {
+  const p = fcPoint();
+  if (!p) { $('fc-prov').textContent = 'waiting for the ship\'s position'; return; }
+  $('fc-windy').href = windyUrl(p.lat, p.lon);
+  const d = FC.data;
+  if (!force && d && distKm(d.lat, d.lon, p.lat, p.lon) < 20 && Date.now() - d.fetched < 30 * 60e3) {
+    if (FC.view.nowIndex() !== FC.nowI) { FC.nowI = FC.view.nowIndex(); FC.view.render(); }
+    return;
+  }
+  FC.abort?.abort();
+  const ac = (FC.abort = new AbortController());
+  $('fc-prov').textContent = 'reading the forecast…';
+  try {
+    const data = await forecast(p.lat, p.lon, ac.signal);
+    if (ac.signal.aborted) return;
+    FC.data = data;
+    FC.name = p.name;
+    FC.view.set(data, FC.model);
+    FC.nowI = FC.view.nowIndex();
+    showFcProv();
+  } catch (e) {
+    if (ac.signal.aborted) return;
+    $('fc-prov').innerHTML = `<span class="warn">forecast unavailable: ${e.message}</span>` + (FC.data ? '; showing the last one read' : '');
+  }
+}
+function showFcProv() {
+  const d = FC.data, m = MODELS[FC.model];
+  const run = (k) => (d.runs[k] ? new Date(d.runs[k]).toISOString().slice(0, 13).replace('T', ' ') + ' UTC' : 'unknown');
+  const at = FC.name === 'the ship' ? `the ship's position (${fmtLat(d.lat)} ${fmtLon(d.lon)})` : `<b>${FC.name}</b> (${fmtLat(d.lat)} ${fmtLon(d.lon)})`;
+  $('fc-prov').innerHTML = `At ${at}: ${m.text}, runs of ${run(m.meta[0])} and ${run(m.meta[1])}, through Open-Meteo; ` +
+    `read ${fmtTime(d.fetched).slice(11, 16)} UTC.` +
+    (FC.name === 'the ship' ? ' Later days are for where the ship is now, not where it will be.' : '');
+}
+document.querySelectorAll('.fc-models button').forEach((b) => {
+  b.setAttribute('aria-pressed', String(b.dataset.m === FC.model));
+  b.addEventListener('click', () => {
+    FC.model = b.dataset.m;
+    document.querySelectorAll('.fc-models button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    FC.view.setModel(FC.model);
+    if (FC.data) showFcProv();
+    setUrl();
+  });
+});
+$('fc-where').addEventListener('change', () => {
+  FC.where = $('fc-where').value;
+  map.setPlace(FC.where === 'place' ? FC.place : null);
+  refreshForecast(true);
+  setUrl();
+});
+const stopPick = () => { $('fc-pick').setAttribute('aria-pressed', 'false'); map.pick(null); };
+$('fc-pick').addEventListener('click', () => {
+  if ($('fc-pick').getAttribute('aria-pressed') === 'true') { stopPick(); return; }
+  $('fc-pick').setAttribute('aria-pressed', 'true');
+  map.pick((lon, lat) => {
+    $('fc-pick').setAttribute('aria-pressed', 'false');
+    FC.place = { lat, lon };
+    FC.where = 'place';
+    fillWhere();
+    map.setPlace(FC.place);
+    refreshForecast(true);
+    setUrl();
+  });
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('fc-pick').getAttribute('aria-pressed') === 'true') stopPick(); });
+$('fc-csv').addEventListener('click', () => {
+  if (!FC.data) return;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([FC.view.csv()], { type: 'text/csv' }));
+  const ll = (p) => `${Math.abs(p.lat).toFixed(2)}${p.lat < 0 ? 'S' : 'N'}_${Math.abs(p.lon).toFixed(2)}${p.lon < 0 ? 'W' : 'E'}`;
+  const where = FC.where === 'ship' ? 'ship' : FC.where === 'place' ? ll(FC.place) : FC.where.replace(/ /g, '-');
+  a.download = `forecast-${where}-${FC.model}-${new Date(FC.data.fetched).toISOString().slice(0, 13)}Z.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+fillWhere();
+if (FC.where === 'place') map.setPlace(FC.place);
 
 // ---------- voyages ----------
 function fillVoyages() {
@@ -382,6 +491,7 @@ async function start() {
     return si;
   });
   await pollShip();
+  if (!S.ship) refreshForecast(); // pollShip reads it once the ship is known
   try { await loadVoyages(); } catch (e) { $('track-prov').textContent = 'voyage list unavailable: ' + e.message; }
   try { await iceP; } catch (e) { $('ice-prov').innerHTML = `<span class="warn">sea ice index unavailable: ${e.message}</span>`; }
   const v = pickDefaultVoyage();
