@@ -1,3 +1,4 @@
+import * as dataUse from './datause.js'; // first: it counts every fetch
 import { SeaIce, dayOf, isoDay, ASI_STORE } from './seaice.js';
 import * as uw from './underway.js';
 import { Map2D, fmtLat, fmtLon, fmtTime, fwd } from './map2d.js';
@@ -437,7 +438,7 @@ async function setDay(day) {
 }
 
 // the MUR index, opened once when first needed (by the layer or the 3D chart)
-const murOpen = () => (S.murP ??= Mur.open().catch((e) => { S.murP = null; throw e; }));
+const murOpen = () => (S.murP ??= Mur.open().then((m) => (S.mur = m)).catch((e) => { S.murP = null; throw e; }));
 
 // MUR for the day shown (or the newest before it), when the layer is on
 let sstToken = 0;
@@ -704,6 +705,16 @@ window.addEventListener('hashchange', () => {
   netSetup();
   netConnect(url);
 });
+
+// ---------- data used ----------
+dataUse.setHeld(() => [
+  { name: ['sea ice day', 'sea ice days'], items: S.seaice?.cache.values() },
+  { name: ['SST day', 'SST days'], items: S.mur?.cache.values() },
+  { name: ['SST day along the track', 'SST days along the track'], items: S.mur?.crops?.values() },
+  { name: ['ocean section', 'ocean sections'], items: S.scene?.cache.values() },
+]);
+dataUse.mount({ total: $('data-total'), rows: $('data-rows'), busy: $('data-busy'), held: $('data-held'),
+  log: $('data-log'), n: $('data-n'), list: $('data-list') });
 
 // ---------- start ----------
 async function start() {

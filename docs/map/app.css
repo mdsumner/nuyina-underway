@@ -186,3 +186,23 @@ main { position: relative; display: grid; grid-template-columns: 1fr 21em; min-h
 .net-list label { display: flex; gap: 0.35em; align-items: center; }
 .net-list label input { flex: none; margin: 0.15em 0; }
 .net-list label span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+/* data used */
+.data-total { font-weight: 600; font-variant-numeric: tabular-nums; }
+.data-rows {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 0.9em; row-gap: 0.1em;
+  line-height: 1.45; font-variant-numeric: tabular-nums;
+}
+.data-rows .k { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.data-rows .n { text-align: right; color: var(--ink-2); }
+.data-rows .b { text-align: right; font-weight: 600; }
+.data-busy { color: var(--ink-2); margin: 0.35em 0 0; font-size: 0.9em; }
+.data-log summary { color: var(--ink-2); cursor: pointer; margin-top: 0.5em; }
+.data-log ol { list-style: none; margin: 0.3em 0 0; padding: 0; max-height: 18em; overflow-y: auto; font-size: 0.88em; font-variant-numeric: tabular-nums; }
+.data-log li { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; column-gap: 0.6em; line-height: 1.45; }
+.data-log li .t { color: var(--ink-2); }
+.data-log li .u { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.data-log li .tag { color: var(--ink-2); }
+.data-log li .s { text-align: right; }
+.data-log li.failed .s, .data-log li.aborted .s { color: #f18a59; }
+.data-log li.open .s { color: var(--ink-2); }
