@@ -503,7 +503,7 @@ function renderLive(fit) {
   popup = `Nuyina<br>${fmt(p.t)} UTC`;
   $('status').innerHTML = `<b>${fmtPos(p)}</b><br>${fmt(p.t)} UTC (${fmtLocal(p.t)}, ${ago(p.t)} ago)` +
     `<br>${codeLabel(p.code)}` +
-    `<br><span class="muted">updates every 2 minutes</span> · <a href="../map/">sea ice now</a>`;
+    `<br><span class="muted">updates every 2 minutes</span> · <a href="../map/${nowAddress() ? '#' + encodeURIComponent(location.hash.slice(1)).replace(/%3A/gi, ':') : ''}">sea ice now</a>`;
   showLegend();
 }
 

@@ -75,7 +75,7 @@ function setUrl() {
   if (S.scene ? S.scene.murDay : qs.get('murday') === '1') p.set('murday', '1');
   if (FC.where !== 'ship') p.set('wx', FC.where === 'place' ? `${FC.place.lat.toFixed(3)},${FC.place.lon.toFixed(3)}` : FC.where);
   if (FC.model !== 'ecmwf') p.set('wxm', FC.model);
-  history.replaceState(null, '', '?' + p.toString());
+  history.replaceState(null, '', '?' + p.toString() + location.hash);
 }
 const isCurrent = (v) => v && S.ship && v.code === S.ship.code;
 
@@ -677,7 +677,14 @@ function netDisconnect() {
   $('net-go').textContent = 'connect';
   shipChanged();
 }
-if (location.protocol === 'http:') {
+// an address given after # in the page's URL, as now/ takes it
+function netHashAddress() {
+  let h = location.hash.slice(1);
+  try { h = decodeURIComponent(h); } catch { return null; }
+  return wsAddress(h);
+}
+function netSetup() {
+  if (!$('net').hidden) return;
   $('net').hidden = false;
   $('net-url').value = netStore.url ?? '';
   netRows();
@@ -685,8 +692,18 @@ if (location.protocol === 'http:') {
   $('net-go').addEventListener('click', () => (NET.client ? netDisconnect() : netConnect($('net-url').value.trim())));
   $('net-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') netConnect($('net-url').value.trim()); });
   $('net-filter').addEventListener('input', netList);
-  if (netStore.url && netStore.on) netConnect(netStore.url);
 }
+if (location.protocol === 'http:' || netHashAddress()) {
+  netSetup();
+  const first = netHashAddress() ?? (netStore.on ? netStore.url : null);
+  if (first) netConnect(first);
+}
+window.addEventListener('hashchange', () => {
+  const url = netHashAddress();
+  if (!url) return;
+  netSetup();
+  netConnect(url);
+});
 
 // ---------- start ----------
 async function start() {
