@@ -75,7 +75,7 @@ button:disabled { opacity: 0.35; cursor: default; }
 </div>
 <script type="module">
 import { latest, positions, codeKind, codeLabel } from '../map/js/underway.js';
-import { Rvdas, newestOf, navFields } from '../map/js/rvdas.js';
+import { Rvdas, newestOf, navFields, wsAddress } from '../map/js/rvdas.js';
 
 const $ = (id) => document.getElementById(id);
 const MIN = 60e3, HOUR = 3600e3, DAY = 86400e3;
@@ -401,8 +401,8 @@ const agoS = (ms) => { const s = Math.round((Date.now() - ms) / 1000); return s 
 
 function nowAddress() {
   let h = location.hash.slice(1);
-  try { h = decodeURIComponent(h).trim(); } catch { return null; }
-  return /^wss?:\/\/\S+$/i.test(h) ? h : /^[\w.-]+:\d+(\/\S*)?$/.test(h) ? `ws://${h}` : null;
+  try { h = decodeURIComponent(h); } catch { return null; }
+  return wsAddress(h);
 }
 
 function nowConnect() {

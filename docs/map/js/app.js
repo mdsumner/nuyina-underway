@@ -4,7 +4,7 @@ import { Map2D, fmtLat, fmtLon, fmtTime, fwd } from './map2d.js';
 import { ICE_GRADIENT, VALUE_GRADIENT, scaleTicks, valueLut } from './colors.js';
 import { Mur, sampler, MUR_INDEX } from './mur.js';
 import { forecast, ForecastView, MODELS, windyUrl } from './forecast.js';
-import { Rvdas, newestOf, navFields } from './rvdas.js';
+import { Rvdas, newestOf, navFields, wsAddress } from './rvdas.js';
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -643,11 +643,13 @@ function netData(d) {
   }
   netValues();
 }
-function netConnect(url) {
+function netConnect(typed) {
   NET.client?.close();
   NET.client = null;
+  const url = wsAddress(typed);
+  if (!url) { netState('error', 'the address is host:port (or ws://host:port)'); return; }
   if (location.protocol === 'https:' && /^ws:/i.test(url)) { netState('error', 'this page is https and cannot open ws://'); return; }
-  if (!/^wss?:\/\//i.test(url)) { netState('error', 'the address starts ws:// (or wss://)'); return; }
+  $('net-url').value = url;
   netStore.url = url; netStore.on = true; netSave();
   const c = (NET.client = new Rvdas(url, {
     onStatus: netState,

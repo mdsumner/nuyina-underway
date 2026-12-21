@@ -111,6 +111,14 @@ export class Rvdas {
   }
 }
 
+// ws://host:port from host:port or ws(s)://..., or null
+export function wsAddress(s) {
+  s = String(s ?? '').trim();
+  if (/^wss?:\/\/\S+$/i.test(s)) return s;
+  if (/^[\w.-]+:\d+(\/\S*)?$/.test(s)) return `ws://${s}`;
+  return null;
+}
+
 // the newest [time (ms), value] of a field in an update, or null
 export function newestOf(d, name) {
   const v = d?.[name];
