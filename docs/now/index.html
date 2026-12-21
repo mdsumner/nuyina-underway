@@ -31,6 +31,8 @@ button:disabled { opacity: 0.35; cursor: default; }
 #season { min-width: 4.3em; text-align: center; font-weight: 600; }
 #slider { flex: 1 1 14em; min-width: 10em; accent-color: var(--red); }
 #when { font-variant-numeric: tabular-nums; min-width: 10em; }
+.grid-row { display: flex; align-items: center; gap: 0.4em; }
+.grid-row input { margin: 0; accent-color: var(--red); }
 </style>
 </head>
 <body>
@@ -44,6 +46,13 @@ button:disabled { opacity: 0.35; cursor: default; }
   <div id="status">loading…</div>
   <div class="row muted" id="legend"></div>
   <div class="row"><button id="fit">Fit track</button></div>
+  <div class="row grid-row">
+    <label><input type="checkbox" id="grid"> lat/lon lines</label>
+    <select id="grid-fmt" aria-label="Coordinate format" title="Format for the position and the lines' labels">
+      <option value="dec">64.5°</option>
+      <option value="dms">64°30′</option>
+    </select>
+  </div>
   <a href="../">all Nuyina sites</a>
 </div>
 <div id="bar" class="box" hidden>
@@ -82,6 +91,177 @@ const ship = L.circleMarker([0, 0], { radius: 7, color: '#fff', weight: 2, fillC
 let popup = '';
 ship.bindPopup(() => popup);
 
+// ---------- lat/lon lines ----------
+// Steps are integers in each format's units, coarse to fine, each a multiple of the next. Each line
+// goes by its coarsest step and how far apart that step's lines are on screen: drawn when at least
+// GRID_MIN apart (GRID_SUB for steps under a degree, so whole degrees stay longest), heavier the
+// further apart, and labelled when its label fits. In Mercator a degree of latitude grows toward the
+// pole, so latitude is decided band by band: a step fills the gap between two of the next coarser
+// step's lines when it is far enough apart at the gap's equatorward edge. Whole degrees are bold
+// wherever finer lines are drawn beside them.
+const pad2 = (n) => String(n).padStart(2, '0');
+const GRID_FORMATS = {
+  dec: { unit: 1000, steps: [90000, 30000, 10000, 5000, 1000, 500, 100, 50, 10, 5, 1],
+    text: (a, step) => a % 1000 === 0 ? `${a / 1000}°` : `${(a / 1000).toFixed(step >= 100 ? 1 : step >= 10 ? 2 : 3)}°` },
+  dms: { unit: 3600, steps: [324000, 108000, 36000, 18000, 3600, 1800, 600, 300, 60, 30, 10, 5, 1],
+    text: (a) => {
+      const d = Math.floor(a / 3600), m = Math.floor(a / 60) % 60, s = a % 60;
+      return `${d}°${m || s ? `${pad2(m)}′` : ''}${s ? `${pad2(s)}″` : ''}`;
+    } },
+};
+const GRID_MIN = 7, GRID_SUB = 12, GRID_FONT = '11px system-ui, sans-serif', MERC_MAX = 85.0511;
+map.createPane('gridLines').style.zIndex = 350;    // over the tiles, under the track
+map.createPane('gridLabels').style.zIndex = 450;   // over the track, under the ship
+for (const p of ['gridLines', 'gridLabels']) map.getPane(p).style.pointerEvents = 'none';
+
+// one axis: the lines in [lo, hi] degrees with their step and spacing (px), and their stroke;
+// ppdAt(deg) is the screen scale (px per degree) across the axis there, ppdMax its largest in [lo, hi]
+function gridAxis(fmt, lo, hi, ppdMax, ppdAt) {
+  const least = (s) => (s < fmt.unit ? GRID_SUB : GRID_MIN);
+  const fine = [...fmt.steps].reverse().find((s) => (s / fmt.unit) * ppdMax >= least(s)) ?? fmt.steps[0];
+  const half = fmt.steps.find((s) => s < fmt.unit);
+  const out = [];
+  const k1 = Math.floor((hi * fmt.unit) / fine);
+  for (let k = Math.ceil((lo * fmt.unit) / fine); k <= k1; k++) {
+    const v = k * fine;
+    const i = fmt.steps.findIndex((t) => v % t === 0);     // the coarsest step through v
+    const s = fmt.steps[i], gap = fmt.steps[i - 1];
+    const a = gap ? Math.floor(v / gap) * gap : v;         // the gap v is in, and its equatorward edge
+    const edge = gap && Math.abs(a + gap) < Math.abs(a) ? a + gap : a;
+    const sp = (s / fmt.unit) * ppdAt(edge / fmt.unit);
+    if (sp < least(s)) continue;
+    const ppd = ppdAt(v / fmt.unit);
+    let width, alpha;
+    if (s >= fmt.unit && (half / fmt.unit) * ppd >= GRID_SUB) {
+      const f = clamp((ppd - 2 * GRID_SUB) / 72, 0, 1);    // firmer as the degrees spread
+      width = 1.2 + 0.6 * f; alpha = 0.5 + 0.2 * f;
+    } else if (sp >= 80) { width = 1.1; alpha = 0.45; }
+    else if (sp >= 25) { width = 0.8; alpha = 0.33; }
+    else { width = 0.6; alpha = 0.22; }
+    out.push({ v, s, sp, width: Math.round(width * 10) / 10, alpha: Math.round(alpha * 20) / 20 });
+  }
+  return out;
+}
+
+function gridText(fmt, v, step, lat) {
+  if (lat) return fmt.text(Math.abs(v), step) + (v === 0 ? '' : v < 0 ? 'S' : 'N');
+  const half = 180 * fmt.unit;
+  let w = ((v % (2 * half)) + 3 * half) % (2 * half) - half;
+  if (w === -half) w = half;
+  return fmt.text(Math.abs(w), step) + (w === 0 || w === half ? '' : w < 0 ? 'W' : 'E');
+}
+
+const Graticule = L.Layer.extend({
+  initialize(format) { this.format = format; },
+  setFormat(format) { this.format = format; this.redraw(); },
+  onAdd(map) {
+    this._lines = L.DomUtil.create('canvas', 'leaflet-zoom-animated', map.getPane('gridLines'));
+    this._labels = L.DomUtil.create('canvas', '', map.getPane('gridLabels'));
+    this.redraw();
+  },
+  onRemove() { this._lines.remove(); this._labels.remove(); },
+  getEvents() { return { move: this.redraw, resize: this.redraw, zoomanim: this._animate }; },
+  // an animated zoom: the lines scale with the tiles, the labels wait for the new view
+  _animate(e) {
+    this._labels.style.visibility = 'hidden';
+    if (!this._map._latLngToNewLayerPoint) { this._lines.style.visibility = 'hidden'; return; }
+    L.DomUtil.setTransform(this._lines, this._map._latLngToNewLayerPoint(this._origin, e.zoom, e.center),
+      this._map.getZoomScale(e.zoom, this._zoom));
+  },
+  redraw() {
+    const map = this._map;
+    if (!map) return;
+    const { x: W, y: H } = map.getSize();
+    const dpr = window.devicePixelRatio || 1;
+    const pos = map.containerPointToLayerPoint([0, 0]);
+    const [lc, tc] = [this._lines, this._labels].map((c) => {
+      if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) {
+        c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
+        c.style.width = `${W}px`; c.style.height = `${H}px`;
+      }
+      L.DomUtil.setPosition(c, pos);   // pinned to the map's corner, whatever the pan
+      c.style.visibility = '';
+      const g = c.getContext('2d');
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, W, H);
+      return g;
+    });
+    this._origin = map.containerPointToLatLng([0, 0]);
+    this._zoom = map.getZoom();
+    this._draw(map, W, H, dpr, lc, tc);
+  },
+  _draw(map, W, H, dpr, lc, tc) {
+    const fmt = GRID_FORMATS[this.format];
+    const c = map.getCenter();
+    const nw = map.containerPointToLatLng([0, 0]), se = map.containerPointToLatLng([W, H]);
+    const south = Math.max(se.lat, -MERC_MAX), north = Math.min(nw.lat, MERC_MAX);
+    const ppdLon = map.options.crs.scale(map.getZoom()) / 360;
+    const merc = (lat) => ppdLon / Math.cos((lat * Math.PI) / 180);
+    const pole = south > 0 ? north : north < 0 ? south : Math.max(-south, north);
+    const lat = gridAxis(fmt, south, north, merc(pole), merc);
+    const lon = gridAxis(fmt, nw.lng, se.lng, ppdLon, () => ppdLon);
+    const xOf = (lon) => map.latLngToContainerPoint([c.lat, lon]).x;
+    const yOf = (lat) => map.latLngToContainerPoint([lat, c.lng]).y;
+
+    // lines, one path per stroke, light to heavy
+    const crisp = (x, w) => (Math.round(x * dpr) + (Math.round(w * dpr) % 2 ? 0.5 : 0)) / dpr;
+    const y0 = Math.max(0, yOf(MERC_MAX)), y1 = Math.min(H, yOf(-MERC_MAX));
+    const paths = new Map();
+    const path = (l) => {
+      const key = `${l.width}|${l.alpha}`;
+      if (!paths.has(key)) paths.set(key, { ...l, p: new Path2D() });
+      return paths.get(key).p;
+    };
+    for (const l of lon) { const x = crisp(xOf(l.v / fmt.unit), l.width), p = path(l); p.moveTo(x, y0); p.lineTo(x, y1); }
+    for (const l of lat) { const y = crisp(yOf(l.v / fmt.unit), l.width), p = path(l); p.moveTo(0, y); p.lineTo(W, y); }
+    for (const { width, alpha, p } of [...paths.values()].sort((a, b) => a.width - b.width || a.alpha - b.alpha)) {
+      lc.lineWidth = width;
+      lc.strokeStyle = `rgba(29, 43, 54, ${alpha})`;
+      lc.stroke(p);
+    }
+
+    // labels where they fit between their lines, clear of the panels, the controls and each other
+    const box = map.getContainer().getBoundingClientRect();
+    const taken = [$('info'), $('bar'), ...map.getContainer().querySelectorAll('.leaflet-control')]
+      .filter((el) => el.offsetParent !== null)
+      .map((el) => { const r = el.getBoundingClientRect(); return [r.left - box.left - 3, r.top - box.top - 3, r.right - box.left + 3, r.bottom - box.top + 3]; });
+    const attribution = map.getContainer().querySelector('.leaflet-control-attribution');
+    const bottom = Math.min($('bar').hidden ? H : $('bar').getBoundingClientRect().top - box.top,
+      attribution ? attribution.getBoundingClientRect().top - box.top : H) - 10;
+    tc.lineJoin = 'round';
+    tc.lineWidth = 3;
+    tc.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    tc.fillStyle = INK;
+    tc.textBaseline = 'middle';
+    const put = (text, bold, isLat, x, y) => {
+      tc.font = bold ? `600 ${GRID_FONT}` : GRID_FONT;
+      const tw = tc.measureText(text).width;
+      const left = isLat ? x : x - tw / 2;
+      const r = [left - 2, y - 7, left + tw + 2, y + 7];
+      if (r[0] < 0 || r[2] > W || r[1] < 0 || r[3] > H) return;
+      if (taken.some((t) => r[0] < t[2] && r[2] > t[0] && r[1] < t[3] && r[3] > t[1])) return;
+      taken.push(r);
+      tc.textAlign = isLat ? 'left' : 'center';
+      tc.strokeText(text, x, y);
+      tc.fillText(text, x, y);
+    };
+    // lines far enough apart for their labels, all at the finest labelled step's precision;
+    // coarsest first, so where labels crowd the rounder values win
+    const labels = (axis, isLat, at) => {
+      const fits = axis.filter((l) => {
+        if (isLat) return l.sp >= 26;
+        tc.font = l.s >= fmt.unit ? `600 ${GRID_FONT}` : GRID_FONT;
+        return l.sp >= tc.measureText(gridText(fmt, l.v, l.s, false)).width + 12;
+      });
+      const step = Math.min(...fits.map((l) => l.s));
+      for (const l of fits.sort((a, b) => b.s - a.s)) put(gridText(fmt, l.v, step, isLat), l.s >= fmt.unit, isLat, ...at(l));
+    };
+    labels(lon, false, (l) => [xOf(l.v / fmt.unit), bottom]);
+    taken.push([0, bottom + 7, W, H]);
+    labels(lat, true, (l) => [6, yOf(l.v / fmt.unit)]);
+  },
+});
+
 // ---------- state ----------
 const qs = new URLSearchParams(location.search);
 const S = {
@@ -97,6 +277,7 @@ const S = {
   days: new Map(),       // `${step}|${utc day}` -> positions, for trail detail
   detail: null,          // { from, to, step, pts } covering the trail
   playing: false,
+  coords: 'dec',         // position and line labels: 'dec' degrees or 'dms' degrees, minutes, seconds
 };
 for (const [m, label] of WINDOWS) $('n').add(new Option(label, m, false, m === S.win));
 
@@ -121,9 +302,15 @@ const fmtLocal = (ms) => {
   return `${day === fmt(ms).slice(0, 10) ? '' : day + ' '}${p.hour}:${p.minute} ${p.timeZoneName} ${LOCAL_NAME}`;
 };
 const wrap = (lon) => ((lon + 540) % 360) - 180;
+// 0.001° in decimal, the nearest second in degrees, minutes, seconds
+const fmtDeg = (x) => {
+  if (S.coords === 'dec') return `${Math.abs(x).toFixed(3)}°`;
+  const t = Math.round(Math.abs(x) * 3600);
+  return `${Math.floor(t / 3600)}°${pad2(Math.floor(t / 60) % 60)}′${pad2(t % 60)}″`;
+};
 const fmtPos = (p) => {
   const lon = wrap(p.lon);
-  return `${Math.abs(p.lat).toFixed(3)}°${p.lat < 0 ? 'S' : 'N'} ${Math.abs(lon).toFixed(3)}°${lon < 0 ? 'W' : 'E'}`;
+  return `${fmtDeg(p.lat)}${p.lat < 0 ? 'S' : 'N'} ${fmtDeg(lon)}${lon < 0 ? 'W' : 'E'}`;
 };
 const span = (ms) => { const m = Math.round(ms / MIN); return m < 120 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`; };
 const ago = (ms) => span(Date.now() - ms);
@@ -377,6 +564,7 @@ async function setMode(mode) {
   $('bar').hidden = mode !== 'history';
   $('n-pre').textContent = mode === 'live' ? 'Last' : 'Trail of';
   $('n-post').textContent = mode === 'live' ? 'of track' : 'to the slider';
+  grid.redraw();    // the slider bar moves the longitude labels
   setUrl();
   if (mode === 'live') {
     S.detail = null;
@@ -397,6 +585,26 @@ $('n').addEventListener('change', (e) => {
   if (S.mode === 'live') loadLive(true); else { renderHistory(); settle(); }
 });
 $('fit').addEventListener('click', fitTrail);
+
+// lat/lon lines on or off, and the format of their labels and the position, kept in this browser
+const GRID_KEY = 'nuyina-now-grid';
+const gridPref = (() => { try { return JSON.parse(localStorage.getItem(GRID_KEY)) || {}; } catch { return {}; } })();
+if (GRID_FORMATS[gridPref.fmt]) S.coords = gridPref.fmt;
+const grid = new Graticule(S.coords);
+function showGrid() {
+  if ($('grid').checked) grid.addTo(map); else grid.remove();
+  try { localStorage.setItem(GRID_KEY, JSON.stringify({ on: $('grid').checked, fmt: S.coords })); } catch { /* not kept */ }
+}
+$('grid').checked = !!gridPref.on;
+$('grid-fmt').value = S.coords;
+$('grid').addEventListener('change', showGrid);
+$('grid-fmt').addEventListener('change', (e) => {
+  S.coords = e.target.value;
+  grid.setFormat(S.coords);
+  showGrid();
+  if (S.mode === 'live') { if (S.live.length) renderLive(false); } else if (S.backbone.length) renderHistory();
+});
+showGrid();
 $('slider').addEventListener('input', (e) => setTime(S.range[0] + Number(e.target.value) * MIN));
 $('play').addEventListener('click', () => play(!S.playing));
 $('s-prev').addEventListener('click', () => { if (S.playing) play(false); openSeason(S.season - 1, shiftYears(S.t, -1), true); });
