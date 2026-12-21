@@ -26,6 +26,9 @@ button:disabled { opacity: 0.35; cursor: default; }
 #status { margin: 0.45em 0; line-height: 1.4; font-variant-numeric: tabular-nums; }
 .muted { color: var(--ink-2); }
 .key { display: inline-block; width: 1.5em; vertical-align: middle; margin-right: 0.35em; }
+.ring { display: inline-block; width: 0.8em; height: 0.8em; box-sizing: border-box; border: 2.5px solid var(--red);
+        border-radius: 50%; background: #fff; vertical-align: -0.1em; margin-right: 0.35em; }
+#ship-now { line-height: 1.4; font-variant-numeric: tabular-nums; }
 #bar { left: 10px; right: 10px; bottom: 24px; padding: 0.45em 0.7em; display: flex; align-items: center; gap: 0.5em; flex-wrap: wrap; }
 #bar[hidden] { display: none; }
 #season { min-width: 4.3em; text-align: center; font-weight: 600; }
@@ -44,6 +47,7 @@ button:disabled { opacity: 0.35; cursor: default; }
   </div>
   <div class="row"><label><span id="n-pre">Last</span> <select id="n"></select> <span id="n-post">of track</span></label></div>
   <div id="status">loading…</div>
+  <div class="row" id="ship-now" hidden></div>
   <div class="row muted" id="legend"></div>
   <div class="row"><button id="fit">Fit track</button></div>
   <div class="row grid-row">
@@ -71,6 +75,7 @@ button:disabled { opacity: 0.35; cursor: default; }
 </div>
 <script type="module">
 import { latest, positions, codeKind, codeLabel } from '../map/js/underway.js';
+import { Rvdas, newestOf, navFields } from '../map/js/rvdas.js';
 
 const $ = (id) => document.getElementById(id);
 const MIN = 60e3, HOUR = 3600e3, DAY = 86400e3;
@@ -277,6 +282,7 @@ const S = {
   days: new Map(),       // `${step}|${utc day}` -> positions, for trail detail
   detail: null,          // { from, to, step, pts } covering the trail
   playing: false,
+  trailEnd: null,        // live mode: the trail's last point, [lat, lon] as drawn
   coords: 'dec',         // position and line labels: 'dec' degrees or 'dms' degrees, minutes, seconds
 };
 for (const [m, label] of WINDOWS) $('n').add(new Option(label, m, false, m === S.win));
@@ -360,7 +366,7 @@ function setUrl() {
   if (S.win !== 2880) p.set('n', S.win);
   if (S.mode === 'history' && S.t !== null) p.set('t', new Date(S.t).toISOString().slice(0, 16) + 'Z');
   const q = p.toString();
-  history.replaceState(null, '', q ? `?${q.replace(/%3A/g, ':')}` : location.pathname);
+  history.replaceState(null, '', (q ? `?${q.replace(/%3A/g, ':')}` : location.pathname) + location.hash);
 }
 
 // keep fitted lines clear of the panel (beside it when there is room) and the slider bar
@@ -372,12 +378,84 @@ function fitTo(b, opts = {}) {
   const top = wide ? 30 : $('info').offsetHeight + 30;
   map.fitBounds(b, { paddingTopLeft: [30, top], paddingBottomRight: [right, bottom], ...opts });
 }
-const fitTrail = () => fitTo(trailLine.getBounds(), { maxZoom: 10 });
+const fitTrail = () => {
+  const b = trailLine.getBounds();
+  if (map.hasLayer(nowShip)) b.extend(nowShip.getLatLng());
+  fitTo(b, { maxZoom: 10 });
+};
 
 function placeShip(parts) {
   const last = parts.at(-1)?.at(-1);
   if (last) ship.setLatLng(last).addTo(map); else ship.remove();
   return last;
+}
+
+// ---------- now ----------
+const NOW_OK = 2 * 60e3;     // a fix received this recently is the ship's position now
+const NOW = { client: null, fix: null, rx: 0, state: '', detail: '', nav: navFields(null), vals: {} };
+const nowShip = L.circleMarker([0, 0], { radius: 6, color: RED, weight: 3, fillColor: '#fff', fillOpacity: 1 });
+const nowGap = L.polyline([], { color: RED, weight: 1.5, opacity: 0.8, dashArray: '4 5', interactive: false });
+nowShip.bindPopup(() => (NOW.fix ? `Nuyina now<br>${clock(NOW.fix.t)} UTC<br>ship's data server` : ''));
+const clock = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+const agoS = (ms) => { const s = Math.round((Date.now() - ms) / 1000); return s < 120 ? `${Math.max(0, s)} s` : span(Date.now() - ms); };
+
+function nowAddress() {
+  let h = location.hash.slice(1);
+  try { h = decodeURIComponent(h).trim(); } catch { return null; }
+  return /^wss?:\/\/\S+$/i.test(h) ? h : /^[\w.-]+:\d+(\/\S*)?$/.test(h) ? `ws://${h}` : null;
+}
+
+function nowConnect() {
+  NOW.client?.close();
+  Object.assign(NOW, { client: null, fix: null, vals: {}, state: '', detail: '' });
+  const url = nowAddress();
+  if (url && location.protocol === 'https:' && /^ws:/i.test(url)) {
+    Object.assign(NOW, { state: 'error', detail: 'this page is https and cannot open ws://; use a copy served over http' });
+  } else if (url) {
+    const want = () => [NOW.nav.lat, NOW.nav.lon];
+    const c = (NOW.client = new Rvdas(url, {
+      onStatus: (state, detail) => { NOW.state = state; NOW.detail = detail; renderNow(); },
+      onFields: (names) => {
+        const nav = navFields(names);
+        if (nav.lat !== NOW.nav.lat || nav.lon !== NOW.nav.lon) { NOW.nav = nav; c.subscribe(want()); }
+      },
+      onData: (d) => {
+        for (const k of want()) { const r = newestOf(d, k); if (r) NOW.vals[k] = r; }
+        const la = NOW.vals[NOW.nav.lat], lo = NOW.vals[NOW.nav.lon];
+        if (la && lo && Number.isFinite(la.v) && Number.isFinite(lo.v) && Math.abs(la.v) <= 90 && Math.abs(lo.v) <= 360) {
+          NOW.fix = { t: Math.max(la.t, lo.t), lat: la.v, lon: lo.v > 180 ? lo.v - 360 : lo.v };
+          NOW.rx = Date.now();
+          renderNow();
+        }
+      },
+    }));
+    c.subscribe(want());
+    c.connect();
+  }
+  renderNow();
+}
+
+function renderNow() {
+  const f = NOW.fix, p = S.live.at(-1), end = S.trailEnd;
+  const fresh = !!f && Date.now() - NOW.rx < NOW_OK;
+  if (S.mode === 'live' && fresh && p && end && f.t > p.t) {
+    let lon = f.lon;   // beside the track's end, which keeps its longitudes continuous
+    while (lon - end[1] > 180) lon -= 360;
+    while (lon - end[1] < -180) lon += 360;
+    nowGap.setLatLngs([end, [f.lat, lon]]).addTo(map);
+    nowShip.setLatLng([f.lat, lon]).addTo(map);
+    ship.bringToFront();
+    nowShip.bringToFront();
+  } else { nowShip.remove(); nowGap.remove(); }
+  const el = $('ship-now');
+  el.hidden = !nowAddress();
+  if (el.hidden) return;
+  const state = NOW.detail || NOW.state || 'connecting';
+  el.innerHTML = fresh
+    ? `<span class="ring"></span><b>${fmtPos(f)}</b><br>${clock(f.t)} UTC, ${agoS(f.t)} ago` +
+      `<br><span class="muted">ship's data server${p ? `; the feed is ${span(Math.max(0, f.t - p.t))} behind` : ''}` +
+      `${NOW.state === 'live' ? '' : ` (${state})`}</span>`
+    : `<span class="muted">ship's data server: ${state === 'live' ? 'no position yet' : state}</span>`;
 }
 
 // ---------- live ----------
@@ -417,7 +495,8 @@ function renderLive(fit) {
   seasonLine.setLatLngs([]);
   const parts = lines(S.live);
   trailLine.setLatLngs(parts);
-  placeShip(parts);
+  S.trailEnd = placeShip(parts);
+  renderNow();
   if (fit) fitTrail();
   const p = S.live.at(-1);
   if (!p) { $('status').textContent = `no positions in the last ${winLabel()}`; return; }
@@ -562,6 +641,7 @@ async function setMode(mode) {
   $('m-live').setAttribute('aria-pressed', mode === 'live');
   $('m-hist').setAttribute('aria-pressed', mode === 'history');
   $('bar').hidden = mode !== 'history';
+  renderNow();
   $('n-pre').textContent = mode === 'live' ? 'Last' : 'Trail of';
   $('n-post').textContent = mode === 'live' ? 'of track' : 'to the slider';
   grid.redraw();    // the slider bar moves the longitude labels
@@ -623,6 +703,9 @@ document.addEventListener('keydown', (e) => {
 
 setMode(S.mode);
 setInterval(poll, 2 * 60e3);
+nowConnect();
+window.addEventListener('hashchange', nowConnect);
+setInterval(() => { if (NOW.client) renderNow(); }, 10e3);
 </script>
 </body>
 </html>
