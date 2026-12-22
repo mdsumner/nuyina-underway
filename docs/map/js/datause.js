@@ -13,6 +13,8 @@ const TOTAL = new Map(); // kind -> { n, bytes, open }
 const KINDS = [
   { tag: 'ice', label: 'Sea ice', re: /\/seaice\/|uni-bremen/i },
   { tag: 'SST', label: 'Sea surface temperature', re: /ghrsst-mur/i },
+  { tag: 'chl', label: 'Chlorophyll-a (ESA CCI)', re: /esacci-oc/i },
+  { tag: 'cur', label: 'Currents (Copernicus)', re: /cloudferro|marine\.copernicus/i },
   { tag: 'BRAN', label: 'Ocean model (BRAN)', re: /bluelink|thredds|bran20/i },
   { tag: 'GEBCO', label: 'Sea floor (GEBCO)', re: /gebco/i },
   { tag: 'track', label: 'Track (AAD WFS)', re: /data\.aad\.gov\.au/i },

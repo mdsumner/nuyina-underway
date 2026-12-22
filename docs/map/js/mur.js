@@ -5,21 +5,12 @@
 // a day's analysed_sst COG for the Southern Ocean: whole tile rows, a few MB.
 import { parquetReadObjects, asyncBufferFromUrl } from 'hyparquet';
 import { compressors } from 'hyparquet-compressors';
-import { fromUrl, addDecoder, BaseDecoder } from 'geotiff';
+import { fromUrl } from 'geotiff';
+import './cog.js';
 import { dayOf } from './seaice.js';
 
 export const MUR_INDEX = 'https://data.source.coop/ausantarctic/ghrsst-mur-v2/ghrsst-mur-v2.parquet';
 export const MUR_HOME = 'https://source.coop/ausantarctic/ghrsst-mur-v2';
-
-// geotiff.js 2.1 has no ZSTD decoder (TIFF compression 50000). BaseDecoder
-// applies the predictor after decodeBlock.
-class ZstdDecoder extends BaseDecoder {
-  decodeBlock(buffer) {
-    const u = compressors.ZSTD(new Uint8Array(buffer));
-    return u.byteOffset === 0 && u.byteLength === u.buffer.byteLength ? u.buffer : u.slice().buffer;
-  }
-}
-addDecoder(50000, () => ZstdDecoder);
 
 const STATUS = { final: 'final', preliminary: 'preliminary, near-real-time', nrt_only: 'near-real-time only' };
 

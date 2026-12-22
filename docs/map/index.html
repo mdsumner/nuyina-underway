@@ -27,7 +27,7 @@
     <button data-mode="2d" role="tab" aria-selected="true">Map</button>
     <button data-mode="3d" role="tab" aria-selected="false">3D</button>
   </nav>
-  <label class="field">Voyage <select id="voyage"><option>loading…</option></select></label>
+  <label class="field voyage"><span class="lbl">Voyage</span> <select id="voyage" aria-label="voyage"><option>loading…</option></select></label>
   <div class="dates">
     <button id="prev" title="previous day (←)">◀</button>
     <input type="date" id="date">
@@ -49,20 +49,37 @@
   </section>
   <section id="view3d" class="view" hidden>
     <div class="tip" hidden></div>
-    <div class="help3d">drag to orbit · right-drag to pan · scroll to zoom</div>
+    <div class="help3d"><span class="mouse">drag to orbit · right-drag to pan · scroll to zoom</span><span class="touch">one finger to orbit · two to pan and zoom · tap for values</span></div>
   </section>
 
   <aside id="panel">
+    <button class="sheet-toggle" id="panel-toggle" aria-expanded="true" aria-controls="panel">Layers, forecast and sources</button>
     <section>
       <h2>Sea ice concentration <label class="tog"><input type="checkbox" id="lay-ice" checked> show</label></h2>
       <div class="legend"><div class="bar" id="ice-bar"></div><div class="ticks"><span>15%</span><span>50%</span><span>100%</span></div></div>
       <p class="prov" id="ice-prov">…</p>
     </section>
 
-    <section>
-      <h2>Sea surface temperature <label class="tog"><input type="checkbox" id="lay-sst" checked> show</label></h2>
-      <div class="legend"><div class="bar" id="sst-bar"></div><div class="ticks abs" id="sst-ticks"></div><div class="scale-note">°C, MUR analysis under the sea ice; the same scale as the track's sea water temperature</div></div>
+    <section id="surf">
+      <h2>Ocean surface <label class="tog"><input type="checkbox" id="lay-sst" checked> show</label></h2>
+      <label class="field block">Field <select id="surf-kind">
+        <option value="sst">Sea surface temperature, daily (MUR)</option>
+        <option value="chl">Chlorophyll-a, monthly (ESA CCI)</option>
+      </select></label>
+      <div class="surf-style">
+        <label class="field">Shading <select id="surf-shade"><option value="colour">colour</option><option value="csteps">colour steps</option><option value="grey">grey steps</option><option value="none">none</option></select></label>
+        <label class="field">Steps <select id="surf-breaks"><option value="fixed">fixed</option><option value="view">fit to view</option></select></label>
+        <label class="tog"><input type="checkbox" id="surf-iso"> <span id="surf-iso-name">isotherms</span></label>
+      </div>
+      <div class="years" id="chl-months" hidden></div>
+      <div class="legend"><div class="bar" id="sst-bar"></div><div class="ticks abs" id="sst-ticks"></div><div class="scale-note" id="sst-note"></div></div>
       <p class="prov" id="sst-prov">…</p>
+    </section>
+
+    <section id="cur">
+      <h2>Ocean currents <label class="tog"><input type="checkbox" id="lay-cur"> show</label></h2>
+      <p class="note only2d">Surface geostrophic currents from satellite altimetry, as arrows; 0.4 m/s spans the gap between arrows. Map only.</p>
+      <p class="prov" id="cur-prov">Off until asked for: about 4 MB a day.</p>
     </section>
 
     <section>
@@ -101,7 +118,7 @@
       <label class="field block">Vertical exaggeration <input type="range" id="exag" min="10" max="300" value="120"> <span id="exag-v">120×</span></label>
       <label class="tog"><input type="checkbox" id="lay-curtain" checked> section</label>
       <label class="tog"><input type="checkbox" id="lay-drape" checked> sea ice on the surface</label>
-      <label class="tog"><input type="checkbox" id="lay-sstdrape"> SST on the surface (hides the section from above)</label>
+      <label class="tog"><input type="checkbox" id="lay-sstdrape"> ocean surface field on the surface (hides the section from above)</label>
       <label class="tog"><input type="checkbox" id="lay-bathy" checked> sea floor</label>
       <p class="prov" id="ocean-prov"></p>
     </section>
@@ -128,6 +145,8 @@
         <li>Track: <a href="https://data.aad.gov.au/geoserver/ows?service=WFS&amp;version=2.0.0&amp;request=GetCapabilities">AAD underway WFS</a>, live</li>
         <li>Ocean: <a href="https://research.csiro.au/bluelink/">Bluelink BRAN2023</a> (CSIRO, Bureau of Meteorology, Defence) at NCI, via its <a href="https://data.source.coop/ausantarctic/ausantarctic-scratch/bluelink/bluelink-daily-temp/stac/collection.json">source.coop index</a></li>
         <li>Sea surface temperature: <a href="https://podaac.jpl.nasa.gov/dataset/MUR-JPL-L4-GLOB-v4.1">GHRSST MUR v4.1</a> (NASA JPL), Cloud-Optimized GeoTIFFs on <a href="https://source.coop/ausantarctic/ghrsst-mur-v2">source.coop</a>, found through its <a href="https://data.source.coop/ausantarctic/ghrsst-mur-v2/ghrsst-mur-v2.parquet">index</a></li>
+        <li>Chlorophyll-a: <a href="https://climate.esa.int/en/projects/ocean-colour/">ESA Ocean Colour CCI v6.0</a> (Plymouth Marine Laboratory, ESA), monthly, merged sensors; Cloud-Optimized GeoTIFFs written from its netCDF files on Pawsey, indexed on <a href="https://data.source.coop/ausantarctic/ausantarctic-scratch/oceancolour/esacci-oc-v6.0-monthly-chlor_a/stac/collection.json">source.coop</a></li>
+        <li>Currents: <a href="https://data.marine.copernicus.eu/product/SEALEVEL_GLO_PHY_L4_NRT_008_046/description">Copernicus Marine SEALEVEL_GLO_PHY_L4_NRT_008_046</a> (DUACS, CNES and CLS), surface geostrophic currents from altimetry, from the service's public Zarr store; <a href="https://doi.org/10.48670/moi-00149">doi:10.48670/moi-00149</a></li>
         <li>Weather: <a href="https://open-meteo.com/">Open-Meteo</a> (CC BY 4.0), from <a href="https://www.ecmwf.int/en/forecasts/datasets/open-data">ECMWF open data</a>, <a href="https://www.meteo.fr/">Météo-France</a> MFWAM and NOAA GFS and WAVEWATCH III</li>
         <li>Sea floor: <a href="https://www.gebco.net/">GEBCO 2026</a>, its <a href="https://data.source.coop/ausantarctic/gebco/GEBCO_2026.tif">Cloud-Optimized GeoTIFF</a> on source.coop; not for navigation</li>
       </ul>
@@ -138,6 +157,7 @@
 
 <section id="chart" class="only3d" hidden>
   <div class="chart-head">
+    <button class="sheet-toggle" id="chart-toggle" aria-expanded="false" aria-controls="chart">SST along the track</button>
     <h2>Sea surface temperature along the track</h2>
     <div class="chart-legend" id="chart-legend"></div>
     <div class="chart-tools">

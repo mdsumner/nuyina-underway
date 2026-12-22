@@ -50,6 +50,11 @@ export const iceColor = (v) => hex(ICE_RAMP[Math.max(0, Math.min(85, Math.round(
 
 // Values along the track and in the ocean section: orange, dark to light.
 export const VALUE_RAMP = ramp(256, [{ f: 0, L: 0.3, C: 0.07 }, { f: 0.5, L: 0.66, C: 0.17 }, { f: 1, L: 0.96, C: 0.04 }], 55);
+// Chlorophyll-a on the surface: green, dark to light (a field of its own, not
+// the track's scale).
+export const CHL_RAMP = ramp(256, [{ f: 0, L: 0.28, C: 0.06 }, { f: 0.5, L: 0.64, C: 0.15 }, { f: 1, L: 0.95, C: 0.06 }], 150);
+// Quantized grey for stepped fields: neutral, dark to light.
+export const GREY_RAMP = ramp(256, [{ f: 0, L: 0.25, C: 0 }, { f: 1, L: 0.9, C: 0 }], 0);
 // position on the ramp: linear between lo and hi, or a power stretch (gamma < 1
 // spreads the low end, as for sea temperature where most water is near 0 degC)
 export function rampPos(x, lo, hi, gamma = 1) {

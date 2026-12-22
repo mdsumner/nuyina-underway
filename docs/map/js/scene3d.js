@@ -94,8 +94,10 @@ export class Scene3D {
     this.exag = Number($('exag').value);
     this.layers = { ice: true, sst: true, track: true, stations: true, curtain: true, drape: true, sstDrape: false, bathy: true };
 
-    const r = (this.renderer = new THREE.WebGLRenderer({ antialias: true }));
-    r.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    // phones: no antialiasing on dense screens, at most 2 device pixels a CSS pixel
+    const dpr = window.devicePixelRatio || 1;
+    const r = (this.renderer = new THREE.WebGLRenderer({ antialias: dpr < 2 }));
+    r.setPixelRatio(Math.min(2, dpr));
     el.prepend(r.domElement);
     this.labels = new CSS2DRenderer();
     Object.assign(this.labels.domElement.style, { position: 'absolute', top: '0', left: '0', pointerEvents: 'none' });
@@ -134,12 +136,13 @@ export class Scene3D {
   get day() { return this.getDay(); }
 
   // ---------- lifecycle ----------
-  activate({ track, varDef, range, ship, field, sst, sstOn = true, marker = null }) {
+  activate({ track, varDef, range, ship, field, sst, surface = null, sstOn = true, marker = null }) {
     this.active = true;
     this.ship = ship;
     this.marker = marker;
     this.field = field;
     this.sst = sst;
+    this.surface = surface;
     this.layers.sst = sstOn;
     this.resize();
     this.setTrack(track, varDef, range);
@@ -207,7 +210,7 @@ export class Scene3D {
     }
     this.buildTrack();
     this.buildShip();
-    if (this.drapeField !== this.field || this.drapeSst !== this.sst) this.buildDrape();
+    if (this.drapeField !== this.field || this.drapeSurface !== this.surface || this.drapeStyle !== this.surfaceStyle()) this.buildDrape();
     if (this.day !== this.oceanDay) this.loadOcean();
     else if (this.chartSst !== this.sst) this.renderChart();
   }
@@ -225,10 +228,19 @@ export class Scene3D {
     if (this.active && this.built) this.buildDrape();
   }
 
+  // MUR for the day shown, for the chart
   setSst(sst) {
     this.sst = sst;
-    if (this.active && this.built) { this.buildDrape(); if (this.pts?.length) this.renderChart(); }
+    if (this.active && this.built && this.pts?.length) this.renderChart();
   }
+
+  // the ocean surface field (fields.js), for the drape; also after a change of its style
+  setSurface(surface) {
+    this.surface = surface;
+    if (this.active && this.built) this.buildDrape();
+  }
+
+  surfaceStyle() { const s = this.surface?.style; return s ? `${s.shade}|${s.contours}|${s.breaks}|${this.surface.breaks.join(',')}` : ''; }
 
   // the app's day changed: the section follows once the choice settles
   setDay() {
@@ -271,9 +283,14 @@ export class Scene3D {
     const c = this.renderer.domElement;
     let down = null;
     c.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; this.tipEl().hidden = true; });
-    c.addEventListener('pointerup', () => { down = null; });
+    c.addEventListener('pointerup', (e) => {
+      // a tap on a touch screen, which has no hover: the values there
+      if (down && e.pointerType !== 'mouse' && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 8) this.probe(e);
+      down = null;
+    });
     c.addEventListener('pointermove', (e) => { if (!down) this.probe(e); });
-    c.addEventListener('pointerleave', () => { this.tipEl().hidden = true; });
+    // a touch pointer leaves as the finger lifts: keep what a tap showed
+    c.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') this.tipEl().hidden = true; });
   }
 
   // ---------- geometry ----------
@@ -377,9 +394,10 @@ export class Scene3D {
   buildDrape() {
     if (this.drape) { this.world.remove(this.drape); this.drape.geometry.dispose(); this.drape.material.map?.dispose(); this.drape.material.dispose(); this.drape = null; }
     this.drapeField = this.field;
-    this.drapeSst = this.sst;
+    this.drapeSurface = this.surface;
+    this.drapeStyle = this.surfaceStyle();
     const L = this.layers;
-    const ice = L.drape && L.ice ? this.field : null, sst = L.sstDrape && L.sst ? this.sst : null;
+    const ice = L.drape && L.ice ? this.field : null, sst = L.sstDrape && L.sst ? this.surface : null;
     if ((!ice && !sst) || !this.region) return;
     const g = this.region;
     const wkm = (g.x1 - g.x0) / 1000, hkm = (g.y1 - g.y0) / 1000;
@@ -388,14 +406,13 @@ export class Scene3D {
     cv.width = tw; cv.height = th;
     const img = new ImageData(tw, th);
     const px = new Uint32Array(img.data.buffer), lut = new Uint32Array(ICE_LUT.buffer);
-    if (sst) {
-      const k = (sst.lut.length - 1) / (sst.hi - sst.lo), top = sst.lut.length - 1;
+    if (sst && sst.style.shade !== 'none') {
       for (let j = 0; j < th; j++) {
         const y = g.y1 - ((j + 0.5) / th) * (g.y1 - g.y0);
         for (let i = 0; i < tw; i++) {
           const [lon, lat] = lonlatOf(g.x0 + ((i + 0.5) / tw) * (g.x1 - g.x0), y);
           const v = sst.sample(lon, lat);
-          if (v === v) px[j * tw + i] = sst.lut[Math.max(0, Math.min(top, Math.round((v - sst.lo) * k)))];
+          if (v === v) px[j * tw + i] = sst.color(v);
         }
       }
     }
@@ -412,7 +429,18 @@ export class Scene3D {
         }
       }
     }
-    cv.getContext('2d').putImageData(img, 0, 0);
+    const ctx = cv.getContext('2d');
+    ctx.putImageData(img, 0, 0);
+    // the surface field's contour lines, from projected metres to texture pixels
+    if (sst?.contours.length) {
+      const sx = tw / (g.x1 - g.x0), sy = th / (g.y1 - g.y0);
+      ctx.setTransform(sx, 0, 0, -sy, -g.x0 * sx, g.y1 * sy);
+      ctx.strokeStyle = sst.style.shade === 'none' ? 'rgba(239,239,239,0.8)' : 'rgba(11,11,11,0.65)';
+      ctx.lineWidth = 1.5 / sx;
+      ctx.lineJoin = 'round';
+      for (const c of sst.contours) ctx.stroke(c.path);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    }
     const tex = new THREE.CanvasTexture(cv);
     tex.colorSpace = THREE.SRGBColorSpace;
     const geo = new THREE.PlaneGeometry(wkm, hkm);

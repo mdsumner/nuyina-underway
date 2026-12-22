@@ -2,8 +2,11 @@ import * as dataUse from './datause.js'; // first: it counts every fetch
 import { SeaIce, dayOf, isoDay, ASI_STORE } from './seaice.js';
 import * as uw from './underway.js';
 import { Map2D, fmtLat, fmtLon, fmtTime, fwd } from './map2d.js';
-import { ICE_GRADIENT, VALUE_GRADIENT, scaleTicks, valueLut } from './colors.js';
+import { ICE_GRADIENT, VALUE_GRADIENT, scaleTicks } from './colors.js';
 import { Mur, sampler, MUR_INDEX } from './mur.js';
+import { Surface, FIELDS, SHADES, bandSampler, fmtValue } from './fields.js';
+import { Chl, CHL_STORE, monthOf, isoMonth, monthName } from './chl.js';
+import { Currents, currentSampler, CUR_HOME, CUR_STORE, CUR_PRODUCT } from './currents.js';
 import { forecast, ForecastView, MODELS, windyUrl } from './forecast.js';
 import { Rvdas, newestOf, navFields, wsAddress } from './rvdas.js';
 
@@ -24,24 +27,32 @@ const S = {
   range: [0, 1],
   scene: null,
   murP: null,   // MUR index, opened when first needed
-  sst: null,    // { day, sample, lut, lo, hi, status } for the day shown
+  sst: null,    // { day, sample, status, ... } MUR for the day shown, while the surface field is SST
+  // the ocean surface field: which, how it is drawn, and the Surface shown (fields.js)
+  kind: FIELDS[qs.get('surf')] ? qs.get('surf') : 'sst',
+  style: { shade: SHADES[qs.get('shade')] ? qs.get('shade') : 'colour', contours: qs.get('iso') !== '0',
+    breaks: qs.get('breaks') === 'view' ? 'view' : 'fixed' },
+  surface: null,
+  chlP: null, chl: null,
+  chlMonth: /^\d{4}-\d{2}$/.test(qs.get('month') ?? '') ? Number(qs.get('month').slice(0, 4)) * 12 + Number(qs.get('month').slice(5)) - 1 : null,
+  curP: null, cur: null, curDay: null, curData: null,
 };
 const NET = { client: null, fix: null, fixRx: 0, names: null, nav: navFields(null), meta: {}, vals: {}, latest: 0,
   cells: {}, lastMap: 0, lastScene: 0, lastFc: 0 };
-// MUR sea surface temperature shares the track's sea water temperature scale
-const SSTV = uw.VARS.find((v) => v.key === 'sea_water_temperature');
-const SST_LUT = valueLut(SSTV.domain[0], SSTV.domain[1], SSTV.gamma);
 const tickSpans = (ticks) => ticks
   .map((t) => `<span class="${t.pos < 0.03 ? 'lo' : t.pos > 0.97 ? 'hi' : ''}" style="left:${(t.pos * 100).toFixed(1)}%">${t.label}</span>`).join('');
 if (qs.get('sst') === '0') { $('lay-sst').checked = false; $('sst-prov').textContent = 'hidden'; }
+if (qs.get('cur') === '1') $('lay-cur').checked = true;
+$('surf-kind').value = S.kind;
+$('surf-shade').value = S.style.shade;
+$('surf-breaks').value = S.style.breaks;
+$('surf-iso').checked = S.style.contours;
 
 const map = new Map2D($('view2d'));
 window.nuyinaMap = S; // for the console
 $('ice-bar').style.background = ICE_GRADIENT;
 $('var-bar').style.background = VALUE_GRADIENT;
-$('sst-bar').style.background = VALUE_GRADIENT;
-$('sst-ticks').innerHTML = tickSpans(scaleTicks(SSTV.domain[0], SSTV.domain[1], SSTV.gamma, SSTV.ticks));
-map.setLayers({ sst: $('lay-sst').checked });
+map.setLayers({ sst: $('lay-sst').checked, cur: $('lay-cur').checked });
 
 // the weather forecast: at the ship, a station, or a place picked on the map
 const FC = { view: new ForecastView($('fc-charts'), $('fc-readout')), where: 'ship', place: null, name: null,
@@ -73,6 +84,12 @@ function setUrl() {
   if (S.varKey !== 'sea_water_temperature') p.set('var', S.varKey);
   if (S.scene?.year) p.set('year', S.scene.year);
   if (!$('lay-sst').checked) p.set('sst', '0');
+  if (S.kind !== 'sst') p.set('surf', S.kind);
+  if (S.kind === 'chl' && S.chlMonth !== null) p.set('month', isoMonth(S.chlMonth));
+  if (S.style.shade !== 'colour') p.set('shade', S.style.shade);
+  if (S.style.breaks !== 'fixed') p.set('breaks', S.style.breaks);
+  if (!S.style.contours) p.set('iso', '0');
+  if ($('lay-cur').checked) p.set('cur', '1');
   if (S.scene ? S.scene.murDay : qs.get('murday') === '1') p.set('murday', '1');
   if (FC.where !== 'ship') p.set('wx', FC.where === 'place' ? `${FC.place.lat.toFixed(3)},${FC.place.lon.toFixed(3)}` : FC.where);
   if (FC.model !== 'ecmwf') p.set('wxm', FC.model);
@@ -413,7 +430,8 @@ async function setDay(day) {
   updateMarker();
   setUrl();
   S.scene?.setDay();
-  loadSst();
+  loadSurface();
+  loadCurrents();
   if (!changed) return;
   const token = ++dayToken;
   const prov = $('ice-prov');
@@ -440,11 +458,75 @@ async function setDay(day) {
 // the MUR index, opened once when first needed (by the layer or the 3D chart)
 const murOpen = () => (S.murP ??= Mur.open().then((m) => (S.mur = m)).catch((e) => { S.murP = null; throw e; }));
 
-// MUR for the day shown (or the newest before it), when the layer is on
-let sstToken = 0;
-async function loadSst() {
+// ---------- the ocean surface field ----------
+// the extent the fit-to-view steps follow: the 2D map, or the 3D scene's region
+function styleBox() {
+  const r = S.scene?.region;
+  return S.mode === '3d' && r ? [r.x0, r.y0, r.x1, r.y1] : map.viewBox();
+}
+function showLegend() {
+  const s = S.surface, f = FIELDS[S.kind];
+  $('surf-iso-name').textContent = f.contourName;
+  const box = $('sst-bar').parentElement;
+  box.hidden = !s || !$('lay-sst').checked || s.field !== f;
+  if (box.hidden) return;
+  const L = s.legend();
+  $('sst-bar').style.background = L.css === 'none' ? 'transparent' : L.css;
+  $('sst-bar').classList.toggle('plain', L.css === 'none');
+  $('sst-ticks').innerHTML = tickSpans(L.ticks);
+  $('sst-note').textContent = L.note + (S.kind === 'sst' ? '. MUR carries its analysis under the sea ice.' : '. Log scale: each step up is a multiple.');
+}
+function setSurface(surface) {
+  S.surface = surface;
+  map.setSurface(surface);
+  S.scene?.setSurface(surface);
+  showLegend();
+}
+// the style controls changed
+function restyle() {
+  const s = S.surface;
+  if (s) {
+    if (S.style.breaks === 'view') s.fitView(styleBox(), false);
+    s.setStyle(S.style);
+    map.redraw();
+    S.scene?.setSurface(s);
+  }
+  showLegend();
+  setUrl();
+}
+map.onViewSettled = (box) => {
+  const s = S.surface;
+  if (S.mode !== '2d' || !s || S.style.breaks !== 'view' || !$('lay-sst').checked) return;
+  if (s.fitView(box)) { map.redraw(); showLegend(); }
+};
+
+let surfToken = 0;
+function loadSurface() {
   if (!$('lay-sst').checked || S.day === null) return;
-  const token = ++sstToken;
+  $('chl-months').hidden = S.kind !== 'chl';
+  if (S.kind === 'chl') { loadChl(); loadSstForChart(); } else loadSst();
+}
+
+// the 3D chart is of sea surface temperature: it wants MUR for the day shown
+// whichever field the surface shows (only in 3D, where the chart is)
+async function loadSstForChart() {
+  if (S.mode !== '3d' || S.kind === 'sst' || !$('lay-sst').checked || S.day === null) return;
+  try {
+    const mur = await murOpen();
+    const d = mur.pick(S.day);
+    if (d === null || S.kind === 'sst') return;
+    if (S.sst?.day !== d) {
+      const b = await mur.band(d);
+      if (S.kind === 'sst') return; // the surface's own reader has it
+      S.sst = { day: d, sample: sampler(b), status: mur.status(d), bytes: b.bytes, href: b.href };
+    }
+    S.scene?.setSst(S.sst);
+  } catch { /* the chart goes without it */ }
+}
+
+// MUR for the day shown (or the newest before it)
+async function loadSst() {
+  const token = ++surfToken;
   const prov = $('sst-prov');
   let mur;
   try {
@@ -453,10 +535,10 @@ async function loadSst() {
     prov.innerHTML = `<span class="warn">MUR index unavailable: ${e.message}</span>`;
     return;
   }
-  if (token !== sstToken) return;
+  if (token !== surfToken) return;
   const d = mur.pick(S.day);
   if (d === null) {
-    S.sst = null; map.setSst(null); S.scene?.setSst(null);
+    S.sst = null; setSurface(null); S.scene?.setSst(null);
     prov.textContent = `MUR starts ${isoDay(mur.first)}.`;
     return;
   }
@@ -466,17 +548,110 @@ async function loadSst() {
       `The 0.08° overview of the 0.01° analysis: ${(S.sst.bytes / 1e6).toFixed(1)} MB of its <a href="${S.sst.href}">COG</a>, ` +
       `found through the <a href="${MUR_INDEX}">index</a>. MUR to ${isoDay(mur.last)}.`;
   };
-  if (S.sst?.day === d) { done(); return; }
+  if (S.sst?.day === d && S.surface?.field === FIELDS.sst && S.surface.meta.day === d) { done(); return; }
   prov.innerHTML = `reading MUR <b>${isoDay(d)}</b>…`;
   try {
     const b = await mur.band(d);
-    if (token !== sstToken) return;
-    S.sst = { day: d, sample: sampler(b), lut: SST_LUT, lo: SSTV.domain[0], hi: SSTV.domain[1], status: mur.status(d), bytes: b.bytes, href: b.href };
-    map.setSst(S.sst);
+    if (token !== surfToken) return;
+    S.sst = { day: d, sample: sampler(b), status: mur.status(d), bytes: b.bytes, href: b.href };
+    const smooth = bandSampler({ ...b, decode: (r) => (r === b.nodata ? NaN : r * b.scale + b.offset) });
+    setSurface(new Surface(FIELDS.sst, smooth, { day: d, tip: (v) => `MUR sea surface ${v.toFixed(2)} °C` }, S.style, styleBox()));
     S.scene?.setSst(S.sst);
     done();
   } catch (e) {
-    if (token === sstToken) prov.innerHTML = `<span class="warn">MUR ${isoDay(d)}: ${e.message}</span>`;
+    if (token === surfToken) prov.innerHTML = `<span class="warn">MUR ${isoDay(d)}: ${e.message}</span>`;
+  }
+}
+
+// ESA CCI chlorophyll-a: the month of the day shown, or the same month in an
+// earlier year (the record runs a few months behind), or the newest month
+const chlOpen = () => (S.chlP ??= Chl.open().then((c) => (S.chl = c)).catch((e) => { S.chlP = null; throw e; }));
+async function loadChl() {
+  const token = ++surfToken;
+  const prov = $('sst-prov');
+  let chl;
+  try {
+    chl = await chlOpen();
+  } catch (e) {
+    prov.innerHTML = `<span class="warn">ESA CCI chlorophyll unavailable: ${e.message}</span>`;
+    return;
+  }
+  if (token !== surfToken) return;
+  const years = chl.years(S.day);
+  const offer = years.includes(chl.last) ? years : [...years, chl.last];
+  const m = offer.includes(S.chlMonth) ? S.chlMonth : (years[0] ?? chl.last);
+  const box = $('chl-months');
+  box.innerHTML = '';
+  for (const x of offer) {
+    const b = document.createElement('button');
+    b.textContent = isoMonth(x) + (x === chl.last && !years.includes(x) ? ' (newest)' : '');
+    b.title = `ESA CCI chlorophyll-a, ${monthName(x)}`;
+    b.setAttribute('aria-pressed', String(x === m));
+    b.addEventListener('click', () => { S.chlMonth = x; loadChl(); setUrl(); });
+    box.appendChild(b);
+  }
+  const own = monthOf(S.day);
+  const done = () => {
+    const meta = S.surface.meta;
+    prov.innerHTML = `<b>${monthName(m)}</b>` +
+      (m !== own ? ` (the date shown is in ${monthName(own)}${own > chl.last ? `; the newest month is ${monthName(chl.last)}` : ''})` : '') +
+      `. The x4 overview (about 1/6°) of the 4 km monthly composite: ${(meta.bytes / 1e6).toFixed(1)} MB of its <a href="${meta.href}">COG</a>, ` +
+      `one of those raad.virtualize indexes on <a href="${CHL_STORE}stac/collection.json">source.coop</a>. Months 1997-09 to ${isoMonth(chl.last)}. ` +
+      `Blank where cloud, sea ice or winter darkness hid the sea all month.`;
+  };
+  if (S.surface?.field === FIELDS.chl && S.surface.meta.month === m) { done(); return; }
+  prov.innerHTML = `reading ESA CCI chlorophyll-a <b>${monthName(m)}</b>…`;
+  try {
+    const b = await chl.band(m);
+    if (token !== surfToken) return;
+    const meta = { month: m, bytes: b.bytes, href: b.href,
+      tip: (v) => `chlorophyll-a ${fmtValue(FIELDS.chl, v)} mg m⁻³ <span class="dim">${monthName(m)}</span>` };
+    setSurface(new Surface(FIELDS.chl, bandSampler(b), meta, S.style, styleBox()));
+    done();
+  } catch (e) {
+    if (token === surfToken) prov.innerHTML = `<span class="warn">ESA CCI ${monthName(m)}: ${e.message}</span>`;
+  }
+}
+
+// ---------- currents ----------
+const curOpen = () => (S.curP ??= Currents.open().then((c) => (S.cur = c)).catch((e) => { S.curP = null; throw e; }));
+let curToken = 0;
+async function loadCurrents() {
+  if (!$('lay-cur').checked || S.day === null) return;
+  const token = ++curToken;
+  const prov = $('cur-prov');
+  let cur;
+  try {
+    cur = await curOpen();
+  } catch (e) {
+    prov.innerHTML = `<span class="warn">Copernicus currents unavailable: ${e.message}</span>`;
+    return;
+  }
+  if (token !== curToken) return;
+  const d = cur.pick(S.day);
+  if (d === null) {
+    S.curDay = null; map.setCurrents(null);
+    prov.textContent = `This near-real-time product starts ${isoDay(cur.first)}.`;
+    return;
+  }
+  const done = () => {
+    const behind = S.day - d;
+    prov.innerHTML = `<b>${isoDay(d)}</b>${behind > 0 ? `, the newest day (${behind} day${behind > 1 ? 's' : ''} before the date shown)` : ''}: ` +
+      `${(S.curData.bytes / 1e6).toFixed(1)} MB from the <a href="${CUR_STORE}.zmetadata">Zarr store</a> of ` +
+      `<a href="${CUR_HOME}">Copernicus Marine ${CUR_PRODUCT}</a>, 0.125°, daily, near real time, to ${isoDay(cur.last)}. ` +
+      `Geostrophic: the large-scale flow that balances the slope of the sea surface, without the wind-driven part, so not what the ship's ADCP measures.`;
+  };
+  if (S.curDay === d && map.currents) { done(); return; }
+  prov.innerHTML = `reading currents <b>${isoDay(d)}</b>…`;
+  try {
+    const b = await cur.uv(d);
+    if (token !== curToken) return;
+    S.curDay = d;
+    S.curData = b;
+    map.setCurrents({ sample: currentSampler(b), tip: `altimetry ${isoDay(d)}` });
+    done();
+  } catch (e) {
+    if (token === curToken) prov.innerHTML = `<span class="warn">currents ${isoDay(d)}: ${e.message}</span>`;
   }
 }
 
@@ -515,7 +690,23 @@ $('follow').addEventListener('click', () => { const p = shipNow(); if (p) { cons
 $('lay-sst').addEventListener('change', (e) => {
   map.setLayers({ sst: e.target.checked });
   S.scene?.setLayers({ sst: e.target.checked });
-  if (e.target.checked) loadSst(); else $('sst-prov').textContent = 'hidden';
+  if (e.target.checked) loadSurface(); else $('sst-prov').textContent = 'hidden';
+  showLegend();
+  setUrl();
+});
+$('surf-kind').addEventListener('change', (e) => {
+  S.kind = e.target.value;
+  if (!$('lay-sst').checked) { $('lay-sst').checked = true; map.setLayers({ sst: true }); S.scene?.setLayers({ sst: true }); }
+  showLegend();
+  loadSurface();
+  setUrl();
+});
+$('surf-shade').addEventListener('change', (e) => { S.style.shade = e.target.value; restyle(); });
+$('surf-breaks').addEventListener('change', (e) => { S.style.breaks = e.target.value; restyle(); });
+$('surf-iso').addEventListener('change', (e) => { S.style.contours = e.target.checked; restyle(); });
+$('lay-cur').addEventListener('change', (e) => {
+  map.setLayers({ cur: e.target.checked });
+  if (e.target.checked) loadCurrents(); else $('cur-prov').textContent = 'hidden';
   setUrl();
 });
 for (const [id, key] of [['lay-ice', 'ice'], ['lay-track', 'track'], ['lay-grat', 'graticule'], ['lay-stations', 'stations']]) {
@@ -530,6 +721,7 @@ async function setMode(mode) {
   $('view3d').hidden = mode !== '3d';
   document.querySelectorAll('.only3d').forEach((el) => { el.hidden = mode !== '3d'; });
   document.querySelectorAll('.only2d').forEach((el) => { el.hidden = mode !== '2d'; });
+  applySheets();
   if (mode === '2d') map.resize();
   if (mode === '3d') {
     if (!S.scene) {
@@ -543,13 +735,31 @@ async function setMode(mode) {
         return;
       }
     }
-    S.scene.activate({ track: S.track, varDef: varDef(), range: S.range, ship: shipNow(), field: S.field, sst: S.sst, sstOn: $('lay-sst').checked, marker: S.marker });
+    S.scene.activate({ track: S.track, varDef: varDef(), range: S.range, ship: shipNow(), field: S.field, sst: S.sst, surface: S.surface,
+      sstOn: $('lay-sst').checked, marker: S.marker });
+    loadSstForChart();
   } else {
     S.scene?.deactivate();
   }
   setUrl();
 }
 document.querySelectorAll('.modes button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+
+// phones: the panel and the 3D chart fold away; in 3D the panel starts folded
+const narrow = matchMedia('(max-width: 760px)');
+const SHEET = { panel: { '2d': true, '3d': false }, chart: false };
+function applySheets() {
+  const open = !narrow.matches || SHEET.panel[S.mode];
+  $('panel').classList.toggle('closed', !open);
+  $('panel-toggle').setAttribute('aria-expanded', String(open));
+  const chartOpen = !narrow.matches || SHEET.chart;
+  $('chart').classList.toggle('closed', !chartOpen);
+  $('chart-toggle').setAttribute('aria-expanded', String(chartOpen));
+}
+$('panel-toggle').addEventListener('click', () => { SHEET.panel[S.mode] = !SHEET.panel[S.mode]; applySheets(); });
+$('chart-toggle').addEventListener('click', () => { SHEET.chart = !SHEET.chart; applySheets(); });
+narrow.addEventListener('change', applySheets);
+applySheets();
 
 // ---------- net ----------
 const NET_KEY = 'nuyina.net';
@@ -711,6 +921,9 @@ dataUse.setHeld(() => [
   { name: ['sea ice day', 'sea ice days'], items: S.seaice?.cache.values() },
   { name: ['SST day', 'SST days'], items: S.mur?.cache.values() },
   { name: ['SST day along the track', 'SST days along the track'], items: S.mur?.crops?.values() },
+  { name: ['chlorophyll month', 'chlorophyll months'], items: S.chl?.cache.values() },
+  { name: ['currents day', 'currents days'], items: S.cur?.cache.values() },
+  { name: ['surface field on the map grid', 'surface fields on the map grid'], items: S.surface ? [S.surface.grid] : [] },
   { name: ['ocean section', 'ocean sections'], items: S.scene?.cache.values() },
 ]);
 dataUse.mount({ total: $('data-total'), rows: $('data-rows'), busy: $('data-busy'), held: $('data-held'),

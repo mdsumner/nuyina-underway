@@ -13,7 +13,7 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--plane); color: var(--ink); }
-body { display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; }
+body { display: grid; grid-template-rows: auto 1fr auto; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
 a { color: var(--link); }
 button, select, input { font: inherit; color: var(--ink); }
 button, select, input[type="date"] {
@@ -156,11 +156,41 @@ main { position: relative; display: grid; grid-template-columns: 1fr 21em; min-h
 
 [hidden] { display: none !important; }
 
+.help3d .touch { display: none; }
+@media (hover: none) {
+  .help3d .mouse { display: none; }
+  .help3d .touch { display: inline; }
+}
+.sheet-toggle { display: none; }
+
+/* phones: a compact bar; the panel and the 3D chart fold away (in 3D they
+   start folded, so the scene has the screen) */
 @media (max-width: 760px) {
+  .bar { gap: 0.4em 0.7em; padding: 0.4em 0.7em; }
+  .brand span, .field.voyage .lbl { display: none; }
+  .field.voyage { flex: 1 1 8em; min-width: 0; }
+  .field.voyage select { flex: 1 1 auto; min-width: 0; max-width: 100%; }
+  .dates { flex: 1 1 100%; flex-wrap: nowrap; min-width: 0; }
+  .dates input[type="range"] { flex: 1 1 auto; width: auto; min-width: 3em; }
+  .live { margin-left: 0; font-size: 0.85em; }
   main { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
-  #panel { max-height: 38vh; border-left: none; border-top: 1px solid var(--line); }
-  .live { margin-left: 0; }
-  .brand span { display: none; }
+  #panel { max-height: 40vh; border-left: none; border-top: 1px solid var(--line); padding-top: 0; }
+  .sheet-toggle {
+    display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 0.5em;
+    background: var(--surface); border: none; border-radius: 0; padding: 0.6em 0.1em; color: var(--ink); font-weight: 600; text-align: left;
+  }
+  .sheet-toggle::after { content: '▾'; color: var(--ink-2); font-weight: 400; }
+  .sheet-toggle[aria-expanded="false"]::after { content: '▴'; }
+  #panel .sheet-toggle { position: sticky; top: 0; z-index: 2; border-bottom: 1px solid var(--line); }
+  #panel.closed { overflow: hidden; padding-bottom: 0; }
+  #panel.closed > section { display: none; }
+  #panel.closed .sheet-toggle { border-bottom: none; }
+  #chart { padding-top: 0; }
+  .chart-head h2 { display: none; }
+  .chart-head .sheet-toggle { flex: 1 1 100%; }
+  #chart.closed .chart-legend, #chart.closed .chart-tools, #chart.closed #chart-body { display: none; }
+  #chart-body { height: 130px; }
+  .tip { max-width: 17em; }
 }
 
 .net-state { font-weight: 400; font-size: 0.85em; color: var(--ink-2); }
@@ -186,6 +216,13 @@ main { position: relative; display: grid; grid-template-columns: 1fr 21em; min-h
 .net-list label { display: flex; gap: 0.35em; align-items: center; }
 .net-list label input { flex: none; margin: 0.15em 0; }
 .net-list label span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+/* the ocean surface field */
+.surf-style { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4em 0.8em; margin: 0.2em 0 0.5em; }
+.surf-style select { padding: 0.15em 0.3em; }
+.legend .bar.plain { height: 0; border-top: 1px solid var(--axis); margin-top: 5px; }
+#chl-months { margin: 0.1em 0 0.5em; }
+#chl-months button { font-size: 0.85em; font-variant-numeric: tabular-nums; }
 
 /* data used */
 .data-total { font-weight: 600; font-variant-numeric: tabular-nums; }

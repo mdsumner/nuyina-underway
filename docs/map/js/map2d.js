@@ -69,15 +69,14 @@ export class Map2D {
     this.iceCanvas.width = GRID.nx;
     this.iceCanvas.height = GRID.ny;
     this.ice = null;
-    this.sstCanvas = document.createElement('canvas');
-    this.sstCanvas.width = this.sstCanvas.height = SST_GRID.n;
-    this.sst = null;
+    this.surface = null;  // a Surface (fields.js): the shaded field and its contours
+    this.currents = null; // { sample(lon, lat) -> [u, v] m/s or null }
     this.track = [];
     this.trackVar = null;
     this.range = [0, 1];
     this.ship = null;
     this.marker = null;
-    this.layers = { ice: true, sst: true, track: true, graticule: true, stations: true };
+    this.layers = { ice: true, sst: true, cur: false, track: true, graticule: true, stations: true };
     this.grat = graticule();
     this.stations = STATIONS.map((s) => ({ ...s, xy: fwd(s.lon, s.lat) }));
     this.land = null;
@@ -149,26 +148,14 @@ export class Map2D {
     this.redraw();
   }
 
-  // sst: { sample(lon, lat) -> degrees C or NaN, lut, lo, hi } or null
-  setSst(sst) {
-    this.sst = sst;
-    if (sst) {
-      const { n, res, half } = SST_GRID;
-      const img = new ImageData(n, n);
-      const px = new Uint32Array(img.data.buffer);
-      const { lut, lo, hi, sample } = sst;
-      const k = (lut.length - 1) / (hi - lo);
-      for (let j = 0; j < n; j++) {
-        const y = half - (j + 0.5) * res;
-        for (let i = 0; i < n; i++) {
-          const [lon, lat] = lonlatOf(-half + (i + 0.5) * res, y);
-          const v = sample(lon, lat);
-          if (v === v) px[j * n + i] = lut[Math.max(0, Math.min(lut.length - 1, Math.round((v - lo) * k)))];
-        }
-      }
-      this.sstCanvas.getContext('2d').putImageData(img, 0, 0);
-    }
-    this.redraw();
+  // the surface field (or null); after a change of its style, call redraw()
+  setSurface(surface) { this.surface = surface; this.redraw(); }
+  setCurrents(c) { this.currents = c; this.redraw(); }
+
+  // the map's extent in projected metres [x0, y0, x1, y1]
+  viewBox() {
+    const [x0, y1] = this.toMap(0, 0), [x1, y0] = this.toMap(this.W, this.H);
+    return [x0, y0, x1, y1];
   }
 
   setTrack(points, varDef, range) {
@@ -198,12 +185,13 @@ export class Map2D {
     ctx.fillStyle = OCEAN;
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
 
-    if (this.layers.sst && this.sst) {
+    const surf = this.layers.sst ? this.surface : null;
+    if (surf && surf.style.shade !== 'none') {
       const { half, n, res } = SST_GRID;
       const [sx, sy] = this.toScreen(-half, half);
       const w = (n * res) / v.mpp;
-      ctx.imageSmoothingEnabled = v.mpp > res * 0.6;
-      ctx.drawImage(this.sstCanvas, sx * dpr, sy * dpr, w * dpr, w * dpr);
+      ctx.imageSmoothingEnabled = v.mpp > res * 0.6 && surf.style.shade === 'colour';
+      ctx.drawImage(surf.canvas, sx * dpr, sy * dpr, w * dpr, w * dpr);
     }
     if (this.layers.ice && this.ice) {
       const [sx, sy] = this.toScreen(GRID.xmin, GRID.ymax);
@@ -215,6 +203,13 @@ export class Map2D {
     // map-unit transform for land and graticule
     const s = dpr / v.mpp;
     ctx.setTransform(s, 0, 0, -s, dpr * (W / 2 - v.cx / v.mpp), dpr * (H / 2 + v.cy / v.mpp));
+    if (surf?.contours.length) {
+      // dark lines over a shaded field, light ones over the plain sea
+      ctx.strokeStyle = surf.style.shade === 'none' ? 'rgba(239,239,239,0.7)' : 'rgba(11,11,11,0.62)';
+      ctx.lineWidth = (surf.style.shade === 'none' ? 1.1 : 1) * v.mpp;
+      ctx.lineJoin = 'round';
+      for (const c of surf.contours) ctx.stroke(c.path);
+    }
     if (this.land) {
       ctx.fillStyle = LAND_FILL;
       ctx.fill(this.land);
@@ -231,12 +226,107 @@ export class Map2D {
     }
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (surf?.contours.length) this.drawContourLabels(surf);
+    if (this.layers.cur && this.currents) this.drawCurrents();
     if (this.layers.graticule) this.drawGratLabels();
     if (this.layers.track) this.drawTrack();
     if (this.layers.stations) this.drawStations();
     this.drawMarker();
     this.drawPlace();
     this.drawShip();
+    // once the view has stopped changing for a moment, say so (the surface's
+    // fit-to-view steps follow it)
+    const key = `${v.cx}|${v.cy}|${v.mpp}|${W}|${H}`;
+    if (key !== this._viewKey) {
+      this._viewKey = key;
+      clearTimeout(this._viewTimer);
+      this._viewTimer = setTimeout(() => this.onViewSettled?.(this.viewBox()), 300);
+    }
+  }
+
+  // contour values along the lines, spaced along each and kept apart
+  drawContourLabels(surf) {
+    const { ctx } = this, v = this.view;
+    const [vx0, vy0, vx1, vy1] = this.viewBox();
+    ctx.font = '600 10.5px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    const taken = [], gap = 360 * v.mpp;
+    let count = 0;
+    surf.contours.forEach((c, l) => {
+      const tw = ctx.measureText(c.label).width;
+      for (const ln of c.lines) {
+        if (count > 160) return;
+        if (ln.len < 200 * v.mpp) continue;
+        const b = ln.box;
+        if (b[2] < vx0 || b[0] > vx1 || b[3] < vy0 || b[1] > vy1) continue;
+        const p = ln.pts;
+        let acc = 0, target = (70 + ((l * 53) % 180)) * v.mpp;
+        for (let i = 2; i < p.length; i += 2) {
+          const d = Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1]);
+          while (d > 0 && acc + d >= target) {
+            const f = (target - acc) / d;
+            const [sx, sy] = this.toScreen(p[i - 2] + (p[i] - p[i - 2]) * f, p[i - 1] + (p[i + 1] - p[i - 1]) * f);
+            target += gap;
+            if (sx < 12 || sx > this.W - 12 || sy < 10 || sy > this.H - 10) continue;
+            const box = [sx - tw / 2 - 4, sy - 8, sx + tw / 2 + 4, sy + 8];
+            if (taken.some((q) => box[0] < q[2] && box[2] > q[0] && box[1] < q[3] && box[3] > q[1])) continue;
+            taken.push(box);
+            count++;
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = 'rgba(11,11,11,0.85)';
+            ctx.strokeText(c.label, sx, sy);
+            ctx.fillStyle = '#efefef';
+            ctx.fillText(c.label, sx, sy);
+          }
+          acc += d;
+        }
+      }
+    });
+    ctx.textBaseline = 'alphabetic';
+  }
+
+  // Current arrows on a map grid (so they stay put as the map pans) of about
+  // 32 px; 0.4 m/s spans the gap between arrows. Geographic (east, north) to
+  // this grid: east is (cos lon, -sin lon), north (sin lon, cos lon).
+  drawCurrents() {
+    const { ctx } = this, v = this.view;
+    const step = 8000 * 2 ** Math.round(Math.log2((32 * v.mpp) / 8000));
+    const gapPx = step / v.mpp, k = gapPx / 0.4;
+    const [x0, y0, x1, y1] = this.viewBox();
+    const arrows = [];
+    for (let x = Math.ceil(x0 / step) * step; x <= x1; x += step) {
+      for (let y = Math.ceil(y0 / step) * step; y <= y1; y += step) {
+        const [lon, lat] = lonlatOf(x, y);
+        const uv = this.currents.sample(lon, lat);
+        if (!uv) continue;
+        const sp = Math.hypot(uv[0], uv[1]);
+        if (!(sp > 0.005)) continue;
+        const r = (lon * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
+        const px = uv[0] * c + uv[1] * s, py = -uv[0] * s + uv[1] * c;
+        const len = Math.min(1.6 * gapPx, sp * k);
+        const [sx, sy] = this.toScreen(x, y);
+        const dx = (px / sp) * len, dy = (-py / sp) * len;
+        arrows.push([sx - dx / 2, sy - dy / 2, sx + dx / 2, sy + dy / 2, len]);
+      }
+    }
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const [w, col] of [[3.2, 'rgba(11,11,11,0.5)'], [1.2, 'rgba(239,239,239,0.92)']]) {
+      ctx.lineWidth = w;
+      ctx.strokeStyle = col;
+      ctx.beginPath();
+      for (const [ax, ay, bx, by, len] of arrows) {
+        ctx.moveTo(ax, ay); ctx.lineTo(bx, by);
+        if (len < 3) continue;
+        const h = Math.min(6, 0.3 * len + 1.5), a = Math.atan2(by - ay, bx - ax);
+        ctx.moveTo(bx - h * Math.cos(a - 0.5), by - h * Math.sin(a - 0.5));
+        ctx.lineTo(bx, by);
+        ctx.lineTo(bx - h * Math.cos(a + 0.5), by - h * Math.sin(a + 0.5));
+      }
+      ctx.stroke();
+    }
   }
 
   drawGratLabels() {
@@ -257,7 +347,7 @@ export class Map2D {
     if (pts.length < 2) return;
     // over the SST field (same scale as a temperature track) the line needs a
     // heavier casing: where ship and MUR agree, the fill matches the field
-    const over = this.layers.sst && this.sst;
+    const over = this.layers.sst && this.surface && this.surface.style.shade !== 'none';
     const w = over ? 3.5 : 2.5;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -369,11 +459,12 @@ export class Map2D {
   probe(sx, sy) {
     const [x, y] = this.toMap(sx, sy);
     const [lon, lat] = inv(x, y);
-    const out = { lon, lat, ice: null, sst: null, point: null };
-    if (this.sst && this.layers.sst) {
-      const v = this.sst.sample(lon, lat);
-      if (v === v) out.sst = v;
+    const out = { lon, lat, ice: null, surf: null, cur: null, point: null };
+    if (this.surface && this.layers.sst) {
+      const v = this.surface.sample(lon, lat);
+      if (v === v) out.surf = v;
     }
+    if (this.currents && this.layers.cur) out.cur = this.currents.sample(lon, lat);
     if (this.ice) {
       const c = Math.floor((x - GRID.xmin) / GRID.res), r = Math.floor((GRID.ymax - y) / GRID.res);
       if (c >= 0 && c < GRID.nx && r >= 0 && r < GRID.ny) {
@@ -408,6 +499,10 @@ export class Map2D {
         const fn = this.onPick;
         this.pick(null);
         fn(lon, lat);
+      } else if (e.type === 'pointerup' && e.pointerType !== 'mouse' && down && ptrs.size === 1 &&
+        Math.hypot(e.offsetX - down[0], e.offsetY - down[1]) < 8) {
+        // a tap on a touch screen, which has no hover: the values there
+        this.showTip(e.offsetX, e.offsetY);
       }
       down = null;
       ptrs.delete(e.pointerId); last = null;
@@ -434,7 +529,8 @@ export class Map2D {
       this.zoomAt(e.offsetX, e.offsetY, Math.exp(e.deltaY * (e.deltaMode ? 0.05 : 0.0015)));
     }, { passive: false });
     c.addEventListener('dblclick', (e) => this.zoomAt(e.offsetX, e.offsetY, 0.5));
-    c.addEventListener('pointerleave', () => this.hideTip());
+    // a touch pointer leaves as the finger lifts: keep what a tap showed
+    c.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') this.hideTip(); });
   }
 
   zoomAt(sx, sy, f, draw = true) {
@@ -452,7 +548,11 @@ export class Map2D {
     const q = this.probe(sx, sy);
     const lines = [`<b>${fmtLat(q.lat)} ${fmtLon(q.lon)}</b>`];
     if (q.ice !== null) lines.push(`sea ice ${q.ice}`);
-    if (q.sst !== null) lines.push(`MUR sea surface ${q.sst.toFixed(2)} °C`);
+    if (q.surf !== null) lines.push(this.surface.meta.tip(q.surf));
+    if (q.cur) {
+      const sp = Math.hypot(q.cur[0], q.cur[1]), dir = ((Math.atan2(q.cur[0], q.cur[1]) * 180) / Math.PI + 360) % 360;
+      lines.push(`current ${sp.toFixed(2)} m/s toward ${Math.round(dir)}°${this.currents.tip ? ` <span class="dim">${this.currents.tip}</span>` : ''}`);
+    }
     if (q.point) {
       lines.push(`<span class="dim">${fmtTime(q.point.t)}</span>`);
       const k = this.trackVar;
