@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sunlight heading south</title>
+<style>
+:root { color-scheme: light dark; --bg: #f7f6f2; --fg: #1d2b36; --muted: #5b6b77; --card: #fff; --line: #d9dde0; --red: #c8102e; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #10171d; --fg: #e6ecef; --muted: #9aa9b3; --card: #18222a; --line: #2a3742; --red: #ff5a6e; }
+}
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 62em; margin: 0 auto; padding: 1.4em 16px 3em; }
+h1 { margin: 0 0 0.25em; font-size: 2em; line-height: 1.1; letter-spacing: -0.01em; }
+h2 { margin: 2em 0 0.3em; font-size: 1.3em; line-height: 1.2; }
+p { margin: 0 0 0.8em; max-width: 44em; }
+a { color: var(--red); }
+#say { font-size: 1.15em; }
+.muted, figcaption { color: var(--muted); font-size: 0.92em; }
+#where { font-variant-numeric: tabular-nums; }
+figure { margin: 0.8em 0 0; }
+figcaption { margin-top: 0.4em; max-width: 48em; }
+svg { display: block; width: 100%; }
+svg text { font: 12px system-ui, sans-serif; fill: var(--fg); }
+svg .halo { fill: #1d2b36; stroke: rgba(255,255,255,0.88); stroke-width: 3.5px; paint-order: stroke; stroke-linejoin: round; }
+svg .lite { fill: #fff; stroke: rgba(20,29,60,0.75); }
+svg .b { font-weight: 650; }
+#key { display: flex; flex-wrap: wrap; gap: 0.2em 1.2em; margin-top: 0.6em; font-size: 0.92em; }
+#key i { display: inline-block; width: 1em; height: 1em; border: 1px solid var(--line); border-radius: 3px; vertical-align: -0.12em; margin-right: 0.4em; }
+svg .m { fill: var(--muted); }
+#night { touch-action: pan-y; cursor: ns-resize; }
+.controls { display: flex; flex-wrap: wrap; gap: 0.5em 1.6em; align-items: center; margin-top: 0.7em; }
+.controls label { display: flex; align-items: center; gap: 0.6em; flex: 1 1 18em; min-height: 44px; }
+.controls input { flex: 1; accent-color: var(--red); }
+.controls output { font-weight: 650; font-variant-numeric: tabular-nums; min-width: 5.6em; }
+button { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 4px; padding: 0.3em 0.8em; min-height: 40px; cursor: pointer; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 0.4em 0.7em 0.4em 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+thead th { font-weight: 650; }
+tbody th { font-weight: 400; color: var(--muted); }
+.two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1em 2.4em; align-items: center; }
+@media (max-width: 700px) { .two { grid-template-columns: minmax(0, 1fr); } h1 { font-size: 1.7em; } }
+footer { margin-top: 2.5em; padding-top: 1em; border-top: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<main>
+<h1>Sunlight heading south</h1>
+<p id="say">Finding the ship…</p>
+<p id="where" class="muted"></p>
+
+<figure>
+  <svg id="night" role="img" aria-label="Day, twilight and night through 24 hours, by latitude"></svg>
+  <div id="key"></div>
+  <figcaption>One day, centred on the middle of the night, with latitude running south down the page. Heading south moves the ship
+  (red) down the chart. Drag the dashed line to any latitude.</figcaption>
+</figure>
+<div class="controls">
+  <label for="lat">Latitude <input id="lat" type="range" min="42" max="70" step="0.5" value="60"><output id="lat-o" for="lat"></output></label>
+  <label for="day">Date <input id="day" type="range" min="-182" max="183" step="1" value="0"><output id="day-o" for="day"></output></label>
+  <button id="today">Today</button>
+</div>
+
+<h2 id="next-h">What changes on the way south</h2>
+<div class="scroll"><table><thead><tr><th>Latitude</th><th>From there south</th><th>From the ship</th></tr></thead><tbody id="next"></tbody></table></div>
+<p class="muted" id="next-n" style="margin-top:0.6em"></p>
+
+<h2>Three latitudes, same day</h2>
+<div class="scroll"><table id="cmp"></table></div>
+
+<h2>Why the night shrinks</h2>
+<div class="two">
+  <svg id="globe" role="img" aria-label="The Earth side-on, sunlight from the left, with the ship's circle of latitude"></svg>
+  <div>
+    <p id="tilt"></p>
+    <p>Each day the ship is carried once around its circle of latitude, drawn here edge-on. The yellow part is in sunlight, the dark
+    part in shadow. The closer the circle is to the pole that leans toward the sun, the less of it is in shadow, until none is: the midnight sun.</p>
+    <p>Move the date to see the lean change, and the latitude to move the dashed circle.</p>
+  </div>
+</div>
+
+<h2>The sun takes a flatter path</h2>
+<figure>
+  <svg id="path" role="img" aria-label="Height of the sun through the day at the ship and the chosen latitude"></svg>
+  <figcaption>Height of the sun through the same 24 hours. Further south in summer the sun is lower at midday but not as far below the
+  horizon at midnight, and it meets the horizon at a shallower angle. That is why sunrise, sunset and twilight last so much longer.</figcaption>
+</figure>
+
+<h2>Lower sun, longer day</h2>
+<p id="energy-say"></p>
+<figure>
+  <svg id="energy" role="img" aria-label="Daily sunlight by latitude, above the air and at the surface under clear sky"></svg>
+  <figcaption>Sunlight in a day on level ground. The clear-sky line is a simple estimate (Haurwitz, 1945) that ignores cloud, and cloud
+  is usually what matters most out here. Snow and ice then reflect most of what arrives, where open water absorbs nearly all of it.</figcaption>
+</figure>
+
+<h2>What the ship is measuring</h2>
+<figure>
+  <svg id="meas" role="img" aria-label="Sunlight measured on the ship over the last two days, against a clear sky"></svg>
+  <figcaption id="meas-n">Reading the ship's sensors…</figcaption>
+</figure>
+
+<footer class="muted">
+<p>Sun positions from the NOAA solar equations; sunrise and sunset are for a level sea horizon, with the usual allowance for refraction, which
+varies in cold air. Position and sunlight from the <a href="https://data.aad.gov.au/geoserver/ows?service=WFS&amp;request=GetCapabilities">AAD GeoServer</a>
+underway feed. Not an official Australian Antarctic Division page, and not for navigation.</p>
+<p><a id="l-now" href="../now/">Where's Nuyina now?</a> · <a id="l-map" href="../map/">Sea ice, ocean and track</a> · <a href="../">all Nuyina sites</a></p>
+</footer>
+</main>
+<script type="module">
+import { latest, positions, sunlight, codeLabel } from '../map/js/underway.js';
+import { Rvdas, newestOf, navFields, wsAddress } from '../map/js/rvdas.js';
+import { sun, altitude, solarMidnight, hoursAbove, noonAlt, midnightAlt, neverBelow, clearSky, dayTotals,
+  SET, CIVIL, NAUTICAL, ASTRO, HOUR, DAY } from './sun.js';
+
+const $ = (id) => document.getElementById(id);
+const N = 42, S_ = 70;                       // latitudes drawn, degrees south
+const HOBART = { lat: -42.88, name: 'Hobart' };
+const PLACES = [[42.88, 'Hobart'], [54.5, 'Macquarie Island'], [66.28, 'Casey'], [67.6, 'Mawson'], [68.58, 'Davis']];
+const SKY = { night: '#141d3c', astro: '#2c3f73', naut: '#5b7bb0', civil: '#f0a77c', day: '#fdeeb0' };
+// the thresholds, darkest first: below h is the darker phase
+const STEPS = [
+  { h: ASTRO, dark: SKY.night, tip: 'never fully dark', row: 'The sky never gets fully dark: some twilight glow all night.' },
+  { h: NAUTICAL, dark: SKY.astro, tip: 'horizon visible all night', row: 'The sea horizon stays visible all night, in clear weather (no darker than nautical twilight).' },
+  { h: CIVIL, dark: SKY.naut, tip: 'light enough to work outside all night', row: 'Light enough to work outside all night, in clear weather (no darker than civil twilight).' },
+  { h: SET, dark: SKY.civil, tip: 'midnight sun', row: 'The sun does not set.' },
+];
+$('key').innerHTML = [[SKY.day, 'sun up'], [SKY.civil, 'civil twilight: sun less than 6° below the horizon'], [SKY.naut, 'nautical twilight: 6 to 12° below'],
+  [SKY.astro, 'astronomical twilight: 12 to 18° below'], [SKY.night, 'full night: more than 18° below']].map(([c, t]) => `<span><i style="background:${c}"></i>${t}</span>`).join('');
+const st = { ship: null, rate: null, lat: -60, off: 0, meas: null, failed: false };
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const f1 = (x) => x.toFixed(1);
+const south = (lat, d = 1) => `${Math.abs(lat).toFixed(d)}°${lat <= 0 ? 'S' : 'N'}`;
+const hm = (h) => { const m = Math.round(h * 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`; };
+const deg = (a) => `${Math.abs(a).toFixed(1)}° ${a < 0 ? 'below' : 'up'}`;
+const clockIn = (tz) => { const f = new Intl.DateTimeFormat('en-AU', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }); return (t) => f.format(t); };
+const utc = clockIn('UTC'), hob = clockIn('Australia/Hobart');
+const dayFmt = new Intl.DateTimeFormat('en-AU', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });
+const ago = (t) => { const m = Math.max(0, Math.round((Date.now() - t) / 60e3)); return m < 120 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+const T = () => Date.now() + st.off * DAY;
+const pos = () => st.ship ?? { lat: -55, lon: 140 };
+const line = (pts) => pts.map((p, i) => `${i ? 'L' : 'M'}${f1(p[0])},${f1(p[1])}`).join('');
+// how dark it gets, given the sun's height at midnight and noon
+function darkest(mid, noon) {
+  if (noon < SET) return 'sun does not rise';
+  return mid > SET ? 'sun stays up' : mid > CIVIL ? 'civil twilight' : mid > NAUTICAL ? 'nautical twilight' : mid > ASTRO ? 'astronomical twilight' : 'full night';
+}
+
+function size(el, h) { const w = Math.max(280, el.clientWidth); el.setAttribute('viewBox', `0 0 ${w} ${h}`); el.setAttribute('height', h); return w; }
+
+// clock ticks on whole hours across the 24 h around a solar midnight
+function ticks(mid, x, w, y) {
+  const every = w < 560 ? 6 : 3;
+  let s = `<text class="m" x="0" y="${y - 15}">Hobart</text><text class="m" x="0" y="${y}">UTC</text>`;
+  for (let t = Math.ceil((mid - 12 * HOUR) / HOUR) * HOUR; t <= mid + 12 * HOUR; t += HOUR) {
+    if (Number(hob(t).slice(0, 2)) % every || x(t) < 62 || x(t) > w - 16) continue;
+    s += `<text x="${f1(x(t))}" y="${y - 15}" text-anchor="middle">${hob(t)}</text><text class="m" x="${f1(x(t))}" y="${y}" text-anchor="middle">${utc(t)}</text>`;
+  }
+  return s;
+}
+
+const NIGHT_H = 520, TOP = 40, LEFT = 44;
+const yLat = (l) => TOP + ((l - N) / (S_ - N)) * (NIGHT_H - TOP - 6);
+function drawNight(mid, dec) {
+  const el = $('night'), w = size(el, NIGHT_H), p = pos();
+  const x = (t) => LEFT + ((t - mid) / DAY + 0.5) * (w - LEFT), cx = x(mid), bot = yLat(S_);
+  let s = `<rect x="${LEFT}" y="${TOP}" width="${w - LEFT}" height="${bot - TOP}" fill="${SKY.day}"/>`;
+  for (const { h, dark } of [...STEPS].reverse()) {       // lightest first, each darker one inside it
+    const l = [], r = [];
+    for (let a = N; a <= S_ + 1e-9; a += 0.05) {
+      const half = ((24 - hoursAbove(h, -a, dec)) / 48) * (w - LEFT);
+      l.push([cx - half, yLat(a)]); r.push([cx + half, yLat(a)]);
+    }
+    s += `<path d="${line([...l, ...r.reverse()])}Z" fill="${dark}"/>`;
+  }
+  for (let a = 45; a <= S_; a += 5) s += `<line x1="${LEFT}" x2="${w}" y1="${yLat(a)}" y2="${yLat(a)}" stroke="#1d2b36" stroke-opacity="0.18"/><text x="${LEFT - 6}" y="${yLat(a) + 4}" text-anchor="end">${a}°S</text>`;
+  s += ticks(mid, x, w, 30);
+  for (const { h, tip } of STEPS) {
+    const lite = h === ASTRO || h === NAUTICAL ? ' lite' : '';
+    const a = neverBelow(h, dec);
+    if (a === null || -a < N || -a > S_ - 1) continue;
+    s += `<text class="halo${lite}" x="${cx}" y="${yLat(-a) + 17}" text-anchor="middle"><tspan class="b">${south(a)}</tspan> ${tip}</text>`;
+  }
+  for (const [a, name] of PLACES) s += `<text class="halo" x="${w - 6}" y="${yLat(a) + 4}" text-anchor="end">${w < 560 && name.length > 8 ? 'Macquarie' : name}</text>`;
+  const yc = yLat(-st.lat);
+  s += `<line x1="${LEFT}" x2="${w}" y1="${yc}" y2="${yc}" stroke="#fff" stroke-width="4" stroke-opacity="0.7"/><line x1="${LEFT}" x2="${w}" y1="${yc}" y2="${yc}" stroke="#1d2b36" stroke-width="2" stroke-dasharray="6 4"/>`;
+  if (-p.lat >= N && -p.lat <= S_) {
+    const y = yLat(-p.lat), t = T();
+    s += `<line x1="${LEFT}" x2="${w}" y1="${y}" y2="${y}" stroke="#c8102e" stroke-width="2.5"/>` +
+      `<circle cx="${f1(x(t))}" cy="${y}" r="7" fill="#c8102e" stroke="#fff" stroke-width="2"/>` +
+      `<text class="halo b" x="${LEFT + 6}" y="${y - 7}">${st.ship ? 'Nuyina' : 'No position'} ${south(p.lat)}</text>`;
+  }
+  el.innerHTML = s;
+}
+
+function drawPath(mid) {
+  const H = 330, el = $('path'), w = size(el, H), p = pos(), lo = -30, hi = 72, bot = H - 6;
+  const x = (t) => LEFT + ((t - mid) / DAY + 0.5) * (w - LEFT), y = (a) => TOP + ((hi - a) / (hi - lo)) * (bot - TOP);
+  const band = (a, b, c) => `<rect x="${LEFT}" width="${w - LEFT}" y="${f1(y(a))}" height="${f1(y(b) - y(a))}" fill="${c}"/>`;
+  let s = band(hi, SET, SKY.day) + band(SET, CIVIL, SKY.civil) + band(CIVIL, NAUTICAL, SKY.naut) + band(NAUTICAL, ASTRO, SKY.astro) + band(ASTRO, lo, SKY.night);
+  for (const a of [0, 20, 40, 60]) s += `<text x="${LEFT - 6}" y="${y(a) + 4}" text-anchor="end">${a}°</text><line x1="${LEFT}" x2="${w}" y1="${y(a)}" y2="${y(a)}" stroke="#1d2b36" stroke-opacity="${a ? 0.15 : 0.7}"/>`;
+  s += ticks(mid, x, w, 30);
+  const curve = (lat) => { const q = []; for (let i = 0; i <= 144; i++) { const t = mid + (i / 144 - 0.5) * DAY; q.push([x(t), y(Math.max(lo, altitude(t, lat, p.lon)))]); } return line(q); };
+  s += `<g fill="none" stroke-linejoin="round"><path d="${curve(st.lat)}" stroke="#fff" stroke-width="5" stroke-opacity="0.75"/><path d="${curve(st.lat)}" stroke="#1d2b36" stroke-width="2" stroke-dasharray="6 4"/>` +
+    `<path d="${curve(p.lat)}" stroke="#fff" stroke-width="5" stroke-opacity="0.75"/><path d="${curve(p.lat)}" stroke="#c8102e" stroke-width="2.5"/></g>`;
+  const t = T();
+  s += `<circle cx="${f1(x(t))}" cy="${f1(y(Math.max(lo, altitude(t, p.lat, p.lon))))}" r="7" fill="#c8102e" stroke="#fff" stroke-width="2"/>`;
+  s += `<text class="halo b" x="${x(mid)}" y="${y(40)}" text-anchor="middle" style="fill:#c8102e">${st.ship ? 'Nuyina' : 'No position'} ${south(p.lat)}</text><text class="halo b" x="${x(mid)}" y="${y(40) + 17}" text-anchor="middle">${south(st.lat)} (dashed)</text>`;
+  el.innerHTML = s;
+}
+
+function drawGlobe(dec) {
+  const H = 320, el = $('globe'), w = size(el, H), R = 118, cx = w / 2 + 20, cy = H / 2, p = pos();
+  const r = Math.PI / 180, n = [-Math.sin(dec * r), Math.cos(dec * r)], e = [Math.cos(dec * r), Math.sin(dec * r)];
+  const P = (u, v) => [cx + u, cy - v];
+  let s = `<circle cx="${cx}" cy="${cy}" r="${R}" fill="#3f8fc0"/><path d="M${cx},${cy - R}A${R},${R} 0 0 1 ${cx},${cy + R}Z" fill="#17324f"/>`;
+  for (let i = -2; i <= 2; i++) { const y = cy + i * 46, x1 = cx - R - 14 - (R - Math.sqrt(Math.max(0, R * R - (i * 46) ** 2))) * -1; s += `<path d="M${Math.max(4, cx - R - 78)},${y}H${f1(x1)}m-7,-5l7,5l-7,5" stroke="#e0a100" stroke-width="2.5" fill="none"/>`; }
+  s += `<text class="m" x="${Math.max(4, cx - R - 78)}" y="${cy - 104}">sunlight</text>`;
+  const a = P(n[0] * (R + 20), n[1] * (R + 20)), b = P(-n[0] * (R + 20), -n[1] * (R + 20));
+  s += `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="var(--fg)" stroke-width="1.5" stroke-dasharray="2 3"/><text x="${a[0]}" y="${a[1] - 4}" text-anchor="middle">N</text><text x="${b[0]}" y="${b[1] + 13}" text-anchor="middle">S</text>`;
+  const ring = (lat, wd, dash) => {
+    const c = [n[0] * R * Math.sin(lat * r), n[1] * R * Math.sin(lat * r)], h = R * Math.cos(lat * r);
+    const A = [c[0] - e[0] * h, c[1] - e[1] * h], B = [c[0] + e[0] * h, c[1] + e[1] * h];   // noon end, midnight end
+    const f = Math.max(0, Math.min(1, -A[0] / (B[0] - A[0]))), M = [A[0] + f * (B[0] - A[0]), A[1] + f * (B[1] - A[1])];
+    const seg = (q, z, col) => { const [x1, y1] = P(...q), [x2, y2] = P(...z); return `<line x1="${f1(x1)}" y1="${f1(y1)}" x2="${f1(x2)}" y2="${f1(y2)}" stroke="${col}" stroke-width="${wd}" ${dash}/>`; };
+    return { s: seg(A, M, '#ffd94a') + seg(M, B, '#060b14'), B: P(...B) };
+  };
+  s += ring(st.lat, 3, 'stroke-dasharray="5 4"').s;
+  const g = ring(p.lat, 6, '');
+  s += g.s + `<text class="b" x="${Math.min(w - 48, g.B[0] + 8)}" y="${g.B[1] + 5}" style="fill:var(--red)">${st.ship ? 'Nuyina' : south(p.lat)}</text>`;
+  el.innerHTML = s;
+  const lean = dec < -0.5 ? 'the south pole leans toward the sun' : dec > 0.5 ? 'the south pole leans away from the sun' : 'neither pole leans toward the sun';
+  $('tilt').textContent = `The Earth's axis is tilted, and on ${dayFmt.format(T())} ${lean}${Math.abs(dec) > 0.5 ? ` by ${f1(Math.abs(dec))}°` : ''}. The tilt always points the same way in space; the lean changes through the year as the Earth goes round the sun, and is greatest at the solstices, about 21 December and 21 June.`;
+}
+
+function drawEnergy(sn) {
+  const H = 260, el = $('energy'), w = size(el, H), p = pos(), top = 26, bot = H - 26, L = 34;
+  const x = (a) => L + ((a - N) / (S_ - N)) * (w - L - 22), y = (v) => bot - (v / 50) * (bot - top);
+  let s = '';
+  for (const v of [0, 10, 20, 30, 40, 50]) s += `<line x1="${L}" x2="${w - 8}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text class="m" x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  s += `<text class="m" x="0" y="12">MJ per square metre per day</text>`;
+  for (let a = 45; a <= S_; a += 5) s += `<text class="m" x="${x(a)}" y="${H - 8}" text-anchor="middle">${a}°S</text>`;
+  const q = []; for (let a = N; a <= S_; a += 0.5) q.push([a, dayTotals(-a, sn)]);
+  s += `<path d="${line(q.map(([a, d]) => [x(a), y(d.top)]))}" fill="none" stroke="var(--muted)" stroke-width="2"/><path d="${line(q.map(([a, d]) => [x(a), y(d.clear)]))}" fill="none" stroke="#d99000" stroke-width="3"/>`;
+  s += `<text x="${x(44)}" y="${y(q[4][1].top) - 9}">above the air</text><text class="b" x="${x(44)}" y="${y(q[4][1].clear) + 20}">at the sea surface, clear sky</text>`;
+  if (-p.lat >= N && -p.lat <= S_) s += `<circle cx="${x(-p.lat)}" cy="${y(dayTotals(p.lat, sn).clear)}" r="6" fill="#c8102e" stroke="#fff" stroke-width="2"/>`;
+  el.innerHTML = s;
+  const h = dayTotals(HOBART.lat, sn).clear, c = dayTotals(st.lat, sn).clear, r = h ? c / h : 0;
+  $('energy-say').textContent = `On ${dayFmt.format(T())} a cloudless day at ${south(st.lat)} would bring ${f1(c)} MJ to each square metre, against ${f1(h)} in Hobart: ` +
+    (r > 0.9 ? 'nearly the same. The sun is weaker at midday, but it shines for longer.' : r > 0.6 ? `about ${Math.round(r * 100)}%. The lower sun counts for more than the difference in day length.`
+      : `only about ${Math.round(r * 100)}%.` + (sn.dec > 0 ? ' In winter the sun is both lower and up for less time.' : ' The sun is much lower, and the days are not long enough to make up for it.'));
+}
+
+function drawMeas() {
+  const m = st.meas;
+  if (!m) return;
+  if (!m.some((p) => p.w !== null)) { $('meas-n').textContent = 'No sunlight readings in the last two days.'; return; }
+  const H = 270, el = $('meas'), w = size(el, H), top = 26, bot = H - 26, L = 40, t0 = m[0].t, t1 = m.at(-1).t;
+  const max = Math.max(1000, Math.ceil(Math.max(...m.map((p) => p.w ?? 0)) / 200) * 200);
+  const x = (t) => L + ((t - t0) / (t1 - t0 || 1)) * (w - L - 8), y = (v) => bot - (v / max) * (bot - top);
+  let s = '<text class="m" x="0" y="12">Watts per square metre, times in UTC</text>';
+  for (let v = 0; v <= max; v += max > 1200 ? 400 : 200) s += `<line x1="${L}" x2="${w - 8}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text class="m" x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  const every = w < 560 ? 12 : 6;
+  for (let t = Math.ceil(t0 / HOUR) * HOUR; t <= t1; t += HOUR) if (new Date(t).getUTCHours() % every === 0 && x(t) > L + 14 && x(t) < w - 24) s += `<text class="m" x="${x(t)}" y="${H - 8}" text-anchor="middle">${utc(t)}</text>`;
+  s += `<path d="${line(m.map((p) => [x(p.t), y(clearSky(altitude(p.t, p.lat, p.lon)))]))}" fill="none" stroke="#d99000" stroke-width="2" stroke-dasharray="6 4"/>`;
+  let run = [];
+  const flush = () => { if (run.length > 1) s += `<path d="${line(run)}" fill="none" stroke="var(--red)" stroke-width="2"/>`; run = []; };
+  m.forEach((p, i) => { if (p.w === null || (i && p.t - m[i - 1].t > 35 * 60e3)) flush(); if (p.w !== null) run.push([x(p.t), y(p.w)]); });
+  flush();
+  el.innerHTML = s;
+  // totals over the same readings, for the share of clear-sky sunlight that arrived
+  let got = 0, could = 0;
+  for (const p of m) if (p.w !== null) { got += p.w; could += clearSky(altitude(p.t, p.lat, p.lon)); }
+  $('meas-n').textContent = `Red: sunlight on the ship every 10 minutes, the brighter of its port and starboard sensors, to ${dayFmt.format(t1)} ${utc(t1)} UTC. ` +
+    `Dashed: a clear sky at the ship's position at the time. ` + (could > 0 ? `Over these two days about ${Math.round((got / could) * 100)}% of clear-sky sunlight arrived. ` : '') +
+    'The gap is mostly cloud. Short spikes above the dashed line are real when the sun shines through a gap and bright cloud edges add to it.';
+}
+
+function tables(sn, mid) {
+  const p = pos(), dec = sn.dec, rows = [];
+  for (const { h, row } of STEPS) { const a = neverBelow(h, dec); if (a !== null) rows.push([a, row]); }
+  rows.push([-60, 'The Antarctic Treaty area begins.']);
+  rows.sort((a, b) => b[0] - a[0]);
+  $('next').innerHTML = rows.map(([a, text]) => {
+    const d = p.lat - a, nm = Math.round(Math.abs(d) * 60);
+    let away = !st.ship ? '' : d <= 0 ? 'already south of it' : `${nm} nautical miles`;
+    if (st.ship && d > 0 && st.rate > 0.03 && st.off === 0) { const hrs = d / st.rate; away += `, about ${hrs < 48 ? `${Math.max(1, Math.round(hrs))} h` : `${Math.round(hrs / 24)} days`}`; }
+    return `<tr><td><b>${south(a)}</b></td><td>${text}</td><td>${away}</td></tr>`;
+  }).join('');
+  $('next-n').textContent = (dec < 0 ? '' : 'With the sun north of the equator, none of the summer thresholds apply. ') +
+    (st.off ? `Latitudes for ${dayFmt.format(T())}; distances from where the ship is now. ` : st.rate > 0.03 ? `Times assume the ship keeps going south as fast as over its last 6 hours (${f1(st.rate * 60)} nautical miles an hour of southing). ` : '') +
+    (dec < 0 ? 'The twilight latitudes move with the date, slowly near the solstice and up to 0.4° a day near the equinoxes.' : '');
+
+  const cols = [HOBART, { lat: p.lat, name: st.ship ? 'Nuyina' : 'No position' }, { lat: st.lat, name: 'Chosen' }];
+  const cell = (f) => cols.map((c) => `<td>${f(c.lat)}</td>`).join('');
+  const twilight = (lat) => { const a = hoursAbove(SET, lat, dec), b = hoursAbove(CIVIL, lat, dec); return a >= 24 ? 'none' : b >= 24 ? 'all night' : a <= 0 ? '–' : hm((b - a) / 2); };
+  $('cmp').innerHTML = `<thead><tr><th></th>${cols.map((c) => `<th>${c.name} ${south(c.lat)}</th>`).join('')}</tr></thead><tbody>` +
+    [['Sun above the horizon', (l) => { const h = hoursAbove(SET, l, dec); return h >= 24 ? 'all day' : h <= 0 ? 'not at all' : hm(h); }],
+      ['Height at midday', (l) => deg(noonAlt(l, dec))], ['Height at midnight', (l) => deg(midnightAlt(l, dec))],
+      ['Darkest it gets', (l) => darkest(midnightAlt(l, dec), noonAlt(l, dec))],
+      ['Civil twilight after sunset', twilight]].map(([n, f]) => `<tr><th scope="row">${n}</th>${cell(f)}</tr>`).join('') + '</tbody>';
+
+  // the opening sentence
+  const m = midnightAlt(p.lat, dec), noon = noonAlt(p.lat, dec), nxt = rows.find(([a, t]) => a < p.lat && !/Treaty/.test(t));
+  const when = st.off ? `On ${dayFmt.format(T())}` : 'Today';
+  let say;
+  if (noon < SET) say = `${when} the sun does not rise at the ship: at midday it is still ${f1(-noon)}° below the horizon.`;
+  else if (m > SET) say = `${when} the sun does not set at the ship. At its lowest it is ${m > 0 ? `${f1(m)}° above` : 'right at'} the horizon.`;
+  else {
+    say = `${when} the ship has ${hm(hoursAbove(SET, p.lat, dec))} of sun. At its lowest, ${hob(mid)} Hobart time, the sun is only ${f1(-m)}° below the horizon`.replace('only ', -m < 18 ? 'only ' : '') +
+      `, and the darkest it gets is ${darkest(m, noon)}.`;
+    if (nxt) say += ` The next change is at ${south(nxt[0])}, ${Math.round((p.lat - nxt[0]) * 60)} nautical miles further south.`;
+  }
+  $('say').textContent = st.ship ? say : st.failed ? 'The ship\'s position could not be read, so these charts are drawn for 55°S 140°E.' : 'Finding the ship…';
+  $('where').textContent = st.ship ? `Nuyina ${south(p.lat, 2)} ${Math.abs(p.lon).toFixed(2)}°${p.lon < 0 ? 'W' : 'E'} · ${dayFmt.format(p.t)} ${utc(p.t)} UTC (${ago(p.t)})${p.code ? ` · ${codeLabel(p.code)}` : ''}` : '';
+}
+
+function render() {
+  const p = pos(), mid = solarMidnight(T(), p.lon), sn = sun(mid);
+  $('lat').value = -st.lat; $('lat-o').textContent = south(st.lat);
+  $('day').value = st.off; $('day-o').textContent = dayFmt.format(T());
+  tables(sn, mid); drawNight(mid, sn.dec); drawGlobe(sn.dec); drawPath(mid); drawEnergy(sn);
+}
+let queued = false;
+const redraw = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; render(); }); } };
+
+$('lat').oninput = (e) => { st.lat = -Number(e.target.value); redraw(); };
+$('day').oninput = (e) => { st.off = Number(e.target.value); redraw(); };
+$('today').onclick = () => { st.off = 0; redraw(); };
+const drag = (e) => {
+  const el = $('night'), r = el.getBoundingClientRect(), a = N + ((e.clientY - r.top - TOP) / (NIGHT_H - TOP - 6)) * (S_ - N);
+  st.lat = -Math.max(N, Math.min(S_, Math.round(a * 2) / 2)); redraw();
+};
+$('night').onpointerdown = (e) => { $('night').setPointerCapture(e.pointerId); drag(e); };
+$('night').onpointermove = (e) => { if (e.buttons) drag(e); };
+let width = 0;
+const ro = new ResizeObserver(() => { if (innerWidth !== width) { width = innerWidth; redraw(); drawMeas(); } });
+ro.observe(document.body);
+
+// ---------- the ship ----------
+let direct = 0;                              // when a position last came straight from the ship
+const setShip = (p) => { st.ship = p; st.failed = false; redraw(); };
+async function poll() {
+  try {
+    const p = await latest();
+    if (!p) throw new Error('no position');
+    if (Date.now() - direct > 120e3) setShip(p);
+    const past = await positions({ start: p.t - 6 * HOUR, end: p.t, step: 10 });
+    const a = past[0];
+    st.rate = a && p.t - a.t > 3 * HOUR ? (a.lat - p.lat) / ((p.t - a.t) / HOUR) : null;
+    redraw();
+    st.meas = await sunlight({ start: p.t - 2 * DAY, end: p.t });
+    if (st.meas.length) drawMeas(); else $('meas-n').textContent = 'No sunlight readings in the last two days.';
+  } catch {
+    if (!st.ship) { st.failed = true; redraw(); }
+    if (!st.meas) $('meas-n').textContent = 'The ship\'s readings could not be loaded. Trying again in a few minutes.';
+  }
+}
+let client = null;
+function connect() {
+  client?.close(); client = null; direct = 0;
+  let h = location.hash.slice(1);
+  try { h = decodeURIComponent(h); } catch { h = ''; }
+  const url = wsAddress(h), tail = url ? location.hash : '';
+  $('l-now').href = '../now/' + tail; $('l-map').href = '../map/' + tail;
+  if (!url || (location.protocol === 'https:' && /^ws:/i.test(url))) return;
+  let nav = navFields(null);
+  const vals = {}, want = () => [nav.lat, nav.lon];
+  let drawn = 0;
+  client = new Rvdas(url, {
+    onFields: (names) => { const n = navFields(names); if (n.lat !== nav.lat || n.lon !== nav.lon) { nav = n; client.subscribe(want()); } },
+    onData: (d) => {
+      for (const k of want()) { const r = newestOf(d, k); if (r) vals[k] = r; }
+      const a = vals[nav.lat], o = vals[nav.lon];
+      if (!a || !o || !Number.isFinite(a.v) || !Number.isFinite(o.v) || Math.abs(a.v) > 90 || Math.abs(o.v) > 360) return;
+      direct = Date.now();
+      if (direct - drawn > 10e3) { drawn = direct; setShip({ t: Math.max(a.t, o.t), lat: a.v, lon: o.v > 180 ? o.v - 360 : o.v }); }
+    },
+  });
+  client.subscribe(want());
+  client.connect();
+}
+addEventListener('hashchange', connect);
+render(); connect(); poll();
+setInterval(poll, 5 * 60e3);
+setInterval(redraw, 60e3);
+</script>
+</body>
+</html>

@@ -109,6 +109,19 @@ export async function positions({ start, end, step = 1, cache = null }, signal) 
     .filter((p) => p.lat !== null && p.lon !== null && p.lat > -90 && p.lat < 90);
 }
 
+// Sunlight on level ground (W/m²) every 10 minutes: the brighter of the port and
+// starboard sensors, as one is often in the ship's shadow. Below zero at night: 0.
+export async function sunlight({ start, end }, signal) {
+  const cols = ['solar_irradiance_avg1min_port', 'solar_irradiance_avg1min_stbd'];
+  const rows = await getCsv({ cql_filter: `datetime BETWEEN '${iso(start)}' AND '${iso(end)}' AND dateFormat('mm', datetime) ${MINUTES[10]}`,
+    sortBy: 'datetime A', propertyName: ['datetime', 'latitude', 'longitude', ...cols].join(',') }, signal);
+  return rows.map((o) => {
+    const w = cols.map((c) => num(o[c])).filter((x) => x !== null);
+    return { t: Date.parse(o.datetime + (o.datetime.endsWith('Z') ? '' : 'Z')), lat: num(o.latitude), lon: num(o.longitude),
+      w: w.length ? Math.max(0, ...w) : null };
+  }).filter((p) => p.lat !== null && p.lon !== null);
+}
+
 // first record of a set_code (its start time)
 export async function codeStart(code, signal) {
   const rows = await getCsv({ count: 1, sortBy: 'datetime A', propertyName: 'datetime',
