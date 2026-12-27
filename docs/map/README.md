@@ -144,7 +144,7 @@ or the latest one when the ship is in port.
 | `js/underway.js` | WFS: latest position, tracks (10-minute steps on the server), positions only (for `docs/now/`, hourly for a whole season), voyages, quality screens |
 | `js/map2d.js` | canvas map |
 | `js/scene3d.js`, `js/bathy.js`, `js/bran.js`, `js/chart.js` | 3D view, GEBCO COG sampler, BRAN section, SVG chart |
-| `js/colors.js` | ramps (OKLCH, one hue each) |
+| `js/colors.js` | ramps (OKLCH, lightness monotone; one hue each, but several for the shared value ramp) |
 | `voyages.json` | voyage list seed |
 
 ## Quality screens

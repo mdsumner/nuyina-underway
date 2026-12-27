@@ -1,5 +1,5 @@
-// Colour ramps. Each sequential ramp is one hue with lightness monotone in
-// OKLCH, built here so the steps are exact; on the dark surface, more is lighter.
+// Colour ramps. Each sequential ramp has lightness monotone in OKLCH and one
+// hue (the value ramp turns through several), built here so the steps are exact; on the dark surface, more is lighter.
 
 function oklchToRgb(L, C, h) {
   const a = C * Math.cos((h * Math.PI) / 180), b = C * Math.sin((h * Math.PI) / 180);
@@ -18,7 +18,8 @@ function oklchToRgb(L, C, h) {
   });
 }
 
-// n-step LUT along a one-hue OKLCH path: L and C interpolated between stops
+// n-step LUT along an OKLCH path: L, C (and h, where the stops give it)
+// interpolated between stops
 function ramp(n, stops, hue) {
   const out = new Array(n);
   for (let i = 0; i < n; i++) {
@@ -27,7 +28,7 @@ function ramp(n, stops, hue) {
     while (k < stops.length - 2 && f > stops[k + 1].f) k++;
     const a = stops[k], b = stops[k + 1];
     const u = (f - a.f) / (b.f - a.f || 1);
-    out[i] = oklchToRgb(a.L + (b.L - a.L) * u, a.C + (b.C - a.C) * u, hue);
+    out[i] = oklchToRgb(a.L + (b.L - a.L) * u, a.C + (b.C - a.C) * u, a.h === undefined ? hue : a.h + (b.h - a.h) * u);
   }
   return out;
 }
@@ -48,8 +49,13 @@ export const ICE_LUT = (() => {
 })();
 export const iceColor = (v) => hex(ICE_RAMP[Math.max(0, Math.min(85, Math.round(v) - ICE_EDGE))]);
 
-// Values along the track and in the ocean section: orange, dark to light.
-export const VALUE_RAMP = ramp(256, [{ f: 0, L: 0.3, C: 0.07 }, { f: 0.5, L: 0.66, C: 0.17 }, { f: 1, L: 0.96, C: 0.04 }], 55);
+// Values along the track, in the ocean section and in the Argo profiles: violet
+// through magenta and orange to pale yellow, dark to light. The hue turns
+// fastest in the lower half, where the stretched temperature scale puts the
+// cold water most of the section is made of; no blue, which is the sea ice.
+export const VALUE_RAMP = ramp(256, [{ f: 0, L: 0.27, C: 0.12, h: 295 }, { f: 0.22, L: 0.42, C: 0.18, h: 325 },
+  { f: 0.42, L: 0.57, C: 0.2, h: 372 }, { f: 0.62, L: 0.71, C: 0.17, h: 408 }, { f: 0.82, L: 0.85, C: 0.14, h: 442 },
+  { f: 1, L: 0.97, C: 0.06, h: 462 }]);
 // Chlorophyll-a on the surface: green, dark to light (a field of its own, not
 // the track's scale).
 export const CHL_RAMP = ramp(256, [{ f: 0, L: 0.28, C: 0.06 }, { f: 0.5, L: 0.64, C: 0.15 }, { f: 1, L: 0.95, C: 0.06 }], 150);
@@ -96,8 +102,8 @@ export function elevationColor(z) {
 // point's day, MUR on the day shown, BRAN years
 export const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23'];
 
-// Argo floats: a yellow kept clear of the ship's red, the ice blues and the value ramp
-export const ARGO = '#ffe14d';
+// Argo floats: a mint, a hue the value ramp, the ice and the ship do not use
+export const ARGO = '#4dffc3';
 
 // chart and page chrome (dark)
 export const INK = { primary: '#efefef', secondary: '#9c9c9c', grid: '#303030', axis: '#474747', surface: '#191919' };
@@ -105,7 +111,7 @@ export const INK = { primary: '#efefef', secondary: '#9c9c9c', grid: '#303030', 
 // CSS gradient for a legend bar
 export function gradientCss(lut) {
   const n = lut.length;
-  const stops = [0, 0.25, 0.5, 0.75, 1].map((f) => `${hex(lut[Math.round(f * (n - 1))])} ${f * 100}%`);
+  const stops = Array.from({ length: 17 }, (_, i) => i / 16).map((f) => `${hex(lut[Math.round(f * (n - 1))])} ${f * 100}%`);
   return `linear-gradient(to right, ${stops.join(', ')})`;
 }
 export const ICE_GRADIENT = gradientCss(ICE_RAMP);
