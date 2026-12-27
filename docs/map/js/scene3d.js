@@ -1,7 +1,8 @@
 // 3D view: GEBCO sea floor, the day's sea ice and MUR sea surface temperature on
 // the surface, the track, and a
 // BRAN temperature section hanging below the track for the same calendar day
-// in an earlier year. Scene units are km in EPSG:3976 about the region centre:
+// in an earlier year, and Argo floats' newest temperature profiles as columns.
+// Scene units are km in EPSG:3976 about the region centre:
 // X east-ish (projected x), Z = -projected y, Y up (depth scaled by the exaggeration).
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -11,11 +12,12 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import { fwd, inv, lonlatOf, fmtLat, fmtLon, fmtTime } from './map2d.js';
 import { GRID, isoDay, dateOf, dayOf } from './seaice.js';
-import { ICE_LUT, valueColor, elevationColor, hex, SERIES, VALUE_GRADIENT, scaleTicks } from './colors.js';
+import { ICE_LUT, valueColor, elevationColor, hex, SERIES, VALUE_GRADIENT, scaleTicks, ARGO } from './colors.js';
 import { Bran, BRAN_STORE } from './bran.js';
 import { elevations, GEBCO_NAME } from './bathy.js';
 import { STATIONS, VARS, haversineKm } from './underway.js';
 import { LineChart } from './chart.js';
+import { floatLines } from './argo.js';
 
 const $ = (id) => document.getElementById(id);
 const SST = 'sea_water_temperature';
@@ -92,7 +94,7 @@ export class Scene3D {
     this.wantYear = year;
     this.year = null;
     this.exag = Number($('exag').value);
-    this.layers = { ice: true, sst: true, track: true, stations: true, curtain: true, drape: true, sstDrape: false, bathy: true };
+    this.layers = { ice: true, sst: true, track: true, stations: true, argo: true, curtain: true, drape: true, sstDrape: false, bathy: true };
 
     // phones: no antialiasing on dense screens, at most 2 device pixels a CSS pixel
     const dpr = window.devicePixelRatio || 1;
@@ -124,6 +126,8 @@ export class Scene3D {
     this.caseMat = new LineMaterial({ color: 0x0b0b0b, linewidth: 6.5, worldUnits: false, transparent: true, depthWrite: false });
     // the day marker's plumb line, drawn over everything
     this.markMat = new LineMaterial({ color: 0xefefef, linewidth: 2, worldUnits: false, transparent: true, depthTest: false });
+    // Argo profile columns: opaque, so the surface drape lies over them
+    this.argoMat = new LineMaterial({ vertexColors: true, linewidth: 5, worldUnits: false });
     this.chart = new LineChart($('chart-body'));
     this.branP = Bran.open();
     this.cache = new Map(); // `${day}|${trackKey}|${points}|${levels}` -> section promise
@@ -136,7 +140,7 @@ export class Scene3D {
   get day() { return this.getDay(); }
 
   // ---------- lifecycle ----------
-  activate({ track, varDef, range, ship, field, sst, surface = null, sstOn = true, marker = null }) {
+  activate({ track, varDef, range, ship, field, sst, surface = null, sstOn = true, marker = null, argo = null, argoOn = true }) {
     this.active = true;
     this.ship = ship;
     this.marker = marker;
@@ -144,8 +148,13 @@ export class Scene3D {
     this.sst = sst;
     this.surface = surface;
     this.layers.sst = sstOn;
+    this.layers.argo = argoOn;
+    const argoNew = argo !== this.argo;
+    this.argo = argo;
     this.resize();
-    this.setTrack(track, varDef, range);
+    this.setTrack(track, varDef, range); // builds the scene, floats too, when the voyage is new
+    if (argoNew || !this.argoObj) this.buildArgo();
+    this.applyVisibility();
     requestAnimationFrame(this.loop);
   }
 
@@ -169,6 +178,7 @@ export class Scene3D {
     this.lineMat.resolution.set(w, h);
     this.caseMat.resolution.set(w, h);
     this.markMat.resolution.set(w, h);
+    this.argoMat.resolution.set(w, h);
   }
 
   tipEl() { return this.el.querySelector('.tip'); }
@@ -223,6 +233,12 @@ export class Scene3D {
     if (this.active && this.built) { this.buildMarker(); if (this.pts?.length) this.renderChart(); }
   }
 
+  // the Argo floats (argo.js)
+  setArgo(argo) {
+    this.argo = argo;
+    if (this.active && this.built) this.buildArgo();
+  }
+
   setIce(field) {
     this.field = field;
     if (this.active && this.built) this.buildDrape();
@@ -255,6 +271,7 @@ export class Scene3D {
     if (this.built && ['ice', 'sst', 'drape', 'sstDrape'].some((k) => k in l)) this.buildDrape();
     if (this.built && 'sst' in l && this.pts?.length) { this.renderChart(); if (l.sst) this.loadMurTrack(); }
     this.applyVisibility();
+    if (l.argo && !this.argoObj) this.buildArgo();
   }
 
   applyVisibility() {
@@ -264,6 +281,7 @@ export class Scene3D {
     if (this.trackLine) this.trackLine.visible = L.track;
     if (this.trackCase) this.trackCase.visible = L.track;
     if (this.curtain) this.curtain.visible = L.curtain;
+    if (this.argoObj) this.argoObj.visible = L.argo;
     if (this.stations) this.stations.visible = L.stations;
   }
 
@@ -271,7 +289,7 @@ export class Scene3D {
     $('exag').addEventListener('input', (e) => {
       this.exag = Number(e.target.value);
       $('exag-v').textContent = `${this.exag}×`;
-      for (const m of [this.terrain, this.curtain]) if (m) m.scale.y = this.exag;
+      for (const m of [this.terrain, this.curtain, this.argoObj?.userData.columns]) if (m) m.scale.y = this.exag;
       this.placeStations();
       this.buildMarker();
     });
@@ -304,11 +322,11 @@ export class Scene3D {
       this.world.remove(o);
       o.traverse?.((n) => {
         n.geometry?.dispose?.();
-        if (n.material && n.material !== this.lineMat) { n.material.map?.dispose?.(); n.material.dispose?.(); }
+        if (n.material && n.material !== this.lineMat && n.material !== this.argoMat) { n.material.map?.dispose?.(); n.material.dispose?.(); }
         if (n.isCSS2DObject) n.element.remove();
       });
     }
-    this.terrain = this.drape = this.trackLine = this.curtain = this.shipObj = this.stations = null;
+    this.terrain = this.drape = this.trackLine = this.curtain = this.shipObj = this.stations = this.argoObj = null;
   }
 
   build() {
@@ -338,6 +356,7 @@ export class Scene3D {
     this.buildStations();
     this.buildShip();
     this.buildMarker();
+    this.buildArgo();
     this.buildTerrain();
     this.loadOcean();
   }
@@ -547,6 +566,58 @@ export class Scene3D {
     grp.position.copy(this.toScene(p.lon, p.lat, 0));
     this.shipObj = grp;
     this.world.add(grp);
+  }
+
+  // Argo floats in the region: a ball at the surface, and the newest profile's
+  // temperature as a column below it, on the section's scale and depths.
+  async buildArgo() {
+    const token = (this.argoToken = (this.argoToken || 0) + 1);
+    const g = this.region, argo = this.argo;
+    if (!g || !this.layers.argo) return;
+    const inside = (p) => { const [x, y] = fwd(p.lon, p.lat); return x >= g.x0 && x <= g.x1 && y >= g.y0 && y <= g.y1; };
+    const near = (argo?.floats ?? []).filter(inside);
+    const profs = await Promise.all(near.map((f) => argo.profile(f).catch(() => null)));
+    if (token !== this.argoToken) return;
+    if (this.argoObj) {
+      this.world.remove(this.argoObj);
+      this.argoObj.traverse((n) => { n.geometry?.dispose?.(); if (n.material && n.material !== this.argoMat) n.material.dispose(); });
+      this.argoObj = null;
+    }
+    const R = (g.x1 - g.x0) / 1000;
+    const grp = new THREE.Group(), columns = new THREE.Group();
+    const ball = new THREE.SphereGeometry(R / 190, 14, 10);
+    const mat = new THREE.MeshBasicMaterial({ color: ARGO }), matNew = new THREE.MeshBasicMaterial({ color: SHIP });
+    near.forEach((f, j) => {
+      const q = profs[j], at = q && inside(q) ? q : f;
+      const m = new THREE.Mesh(ball, f.group === 'launched' ? matNew : mat);
+      m.position.copy(this.toScene(at.lon, at.lat, R / 190));
+      m.userData = { kind: 'float', float: f };
+      grp.add(m);
+      if (at !== q) return;
+      const pos = [], col = [], level = [];
+      const v = this.toScene(q.lon, q.lat);
+      q.temp.forEach((t, k) => {
+        const rgb = valueColor(t, TEMP_DOMAIN[0], TEMP_DOMAIN[1], TEMP.gamma);
+        if (!rgb) return;
+        const c = linear(rgb);
+        pos.push(v.x, -q.depth[k] / 1000, v.z);
+        col.push(c.r, c.g, c.b);
+        level.push(k);
+      });
+      if (level.length < 2) return;
+      const geo = new LineGeometry();
+      geo.setPositions(pos);
+      geo.setColors(col);
+      const line = new Line2(geo, this.argoMat);
+      line.userData = { kind: 'profile', float: f, profile: q, level };
+      columns.add(line);
+    });
+    columns.scale.y = this.exag;
+    grp.add(columns);
+    grp.userData.columns = columns;
+    this.argoObj = grp;
+    this.world.add(grp);
+    this.applyVisibility();
   }
 
   // A ring at the surface (white on a dark band, as in 2D), a plumb line from
@@ -825,18 +896,42 @@ export class Scene3D {
   }
 
   // ---------- hover ----------
+  // the first thing under the cursor; a float's ball before its own column
+  pickHit(hits) {
+    const hs = hits.filter((h) => h.object.userData.kind), h = hs[0];
+    if (h?.object.userData.kind !== 'profile') return h;
+    return hs.find((o) => o.object.userData.kind === 'float' && o.object.userData.float === h.object.userData.float) ?? h;
+  }
+
   probe(e) {
     const tip = this.tipEl();
-    const targets = [this.curtain, this.terrain].filter((m) => m && m.visible);
+    const targets = [this.curtain, this.terrain, ...(this.argoObj?.children ?? [])].filter((m) => m && m.visible && (m.parent !== this.argoObj || this.argoObj.visible));
     if (!targets.length) { tip.hidden = true; return; }
     const rect = this.renderer.domElement.getBoundingClientRect();
     const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
     const ray = new THREE.Raycaster();
+    ray.params.Line2 = { threshold: 5 }; // px beyond the column's own width
     ray.setFromCamera(ndc, this.camera);
-    const hit = ray.intersectObjects(targets, false)[0];
+    const hit = this.pickHit(ray.intersectObjects(targets, true));
     if (!hit) { tip.hidden = true; return; }
     const lines = [];
-    if (hit.object.userData.kind === 'curtain' && this.sec) {
+    const ud = hit.object.userData;
+    if (ud.kind === 'float') {
+      lines.push(...floatLines(ud.float, fmtTime), `${fmtLat(ud.float.lat)} ${fmtLon(ud.float.lon)}`);
+    } else if (ud.kind === 'profile') {
+      const q = ud.profile;
+      // The line's own hits are every segment within its pixel width, the one
+      // nearest the camera first, so not the depth under the cursor: take the
+      // point of the whole column closest to the ray, and the level nearest it.
+      const top = this.toScene(q.lon, q.lat, 0), on = new THREE.Vector3();
+      const bottom = top.clone().setY((-q.depth[ud.level[ud.level.length - 1]] / 1000) * this.exag);
+      ray.ray.distanceSqToSegment(top, bottom, null, on);
+      const y = (-on.y / this.exag) * 1000;
+      const k = ud.level.reduce((a, b) => (Math.abs(q.depth[b] - y) < Math.abs(q.depth[a] - y) ? b : a));
+      lines.push(`<b>Argo float ${ud.float.wmo}</b> <span class="dim">cycle ${q.cycle}</span>`,
+        `${Math.round(q.depth[k])} m: ${q.temp[k].toFixed(2)} °C` + (Number.isFinite(q.psal[k]) ? `, salinity ${q.psal[k].toFixed(2)}` : ''),
+        `${fmtLat(q.lat)} ${fmtLon(q.lon)}`, `<span class="dim">profile of ${fmtTime(q.t)}</span>`);
+    } else if (ud.kind === 'curtain' && this.sec) {
       const q = hit.face.a, n = this.sec.n, i = q % n, k = Math.floor(q / n);
       const p = this.pts[i];
       lines.push(`<b>${fmtLat(p.lat)} ${fmtLon(p.lon)}</b>`, `${Math.round(this.sec.depths[k])} m: ${this.sec.values[q].toFixed(2)} °C`,

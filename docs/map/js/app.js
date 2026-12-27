@@ -7,6 +7,7 @@ import { Mur, sampler, MUR_INDEX } from './mur.js';
 import { Surface, FIELDS, SHADES, bandSampler, fmtValue } from './fields.js';
 import { Chl, CHL_STORE, monthOf, isoMonth, monthName } from './chl.js';
 import { Currents, currentSampler, CUR_HOME, CUR_STORE, CUR_PRODUCT } from './currents.js';
+import { Argo, ARGO_HOME } from './argo.js';
 import { forecast, ForecastView, MODELS, windyUrl } from './forecast.js';
 import { Rvdas, newestOf, navFields, wsAddress } from './rvdas.js';
 
@@ -36,6 +37,7 @@ const S = {
   chlP: null, chl: null,
   chlMonth: /^\d{4}-\d{2}$/.test(qs.get('month') ?? '') ? Number(qs.get('month').slice(0, 4)) * 12 + Number(qs.get('month').slice(5)) - 1 : null,
   curP: null, cur: null, curDay: null, curData: null,
+  argo: null,
 };
 const NET = { client: null, fix: null, fixRx: 0, names: null, nav: navFields(null), meta: {}, vals: {}, latest: 0,
   cells: {}, lastMap: 0, lastScene: 0, lastFc: 0 };
@@ -43,6 +45,7 @@ const tickSpans = (ticks) => ticks
   .map((t) => `<span class="${t.pos < 0.03 ? 'lo' : t.pos > 0.97 ? 'hi' : ''}" style="left:${(t.pos * 100).toFixed(1)}%">${t.label}</span>`).join('');
 if (qs.get('sst') === '0') { $('lay-sst').checked = false; $('sst-prov').textContent = 'hidden'; }
 if (qs.get('cur') === '1') $('lay-cur').checked = true;
+if (qs.get('argo') === '0') $('lay-argo').checked = false;
 $('surf-kind').value = S.kind;
 $('surf-shade').value = S.style.shade;
 $('surf-breaks').value = S.style.breaks;
@@ -52,7 +55,7 @@ const map = new Map2D($('view2d'));
 window.nuyinaMap = S; // for the console
 $('ice-bar').style.background = ICE_GRADIENT;
 $('var-bar').style.background = VALUE_GRADIENT;
-map.setLayers({ sst: $('lay-sst').checked, cur: $('lay-cur').checked });
+map.setLayers({ sst: $('lay-sst').checked, cur: $('lay-cur').checked, argo: $('lay-argo').checked });
 
 // the weather forecast: at the ship, a station, or a place picked on the map
 const FC = { view: new ForecastView($('fc-charts'), $('fc-readout')), where: 'ship', place: null, name: null,
@@ -90,6 +93,7 @@ function setUrl() {
   if (S.style.breaks !== 'fixed') p.set('breaks', S.style.breaks);
   if (!S.style.contours) p.set('iso', '0');
   if ($('lay-cur').checked) p.set('cur', '1');
+  if (!$('lay-argo').checked) p.set('argo', '0');
   if (S.scene ? S.scene.murDay : qs.get('murday') === '1') p.set('murday', '1');
   if (FC.where !== 'ship') p.set('wx', FC.where === 'place' ? `${FC.place.lat.toFixed(3)},${FC.place.lon.toFixed(3)}` : FC.where);
   if (FC.model !== 'ecmwf') p.set('wxm', FC.model);
@@ -432,6 +436,7 @@ async function setDay(day) {
   S.scene?.setDay();
   loadSurface();
   loadCurrents();
+  showArgo();
   if (!changed) return;
   const token = ++dayToken;
   const prov = $('ice-prov');
@@ -655,6 +660,38 @@ async function loadCurrents() {
   }
 }
 
+// ---------- Argo floats ----------
+// the harvest runs every 6 hours; read again when the last read is an hour old
+let argoAt = 0, argoBusy = false;
+async function loadArgo() {
+  if (!$('lay-argo').checked) { showArgo(); return; }
+  if (argoBusy || (S.argo && Date.now() - argoAt < 3600e3)) { showArgo(); return; }
+  argoBusy = true;
+  try {
+    const a = await Argo.open();
+    argoAt = Date.now();
+    if (a.generated !== S.argo?.generated) {
+      S.argo = a;
+      map.setFloats(a.floats);
+      S.scene?.setArgo(a);
+    }
+    showArgo();
+  } catch (e) {
+    $('argo-prov').innerHTML = `<span class="warn">Argo floats unavailable: ${e.message}</span>` + (S.argo ? '; showing the last ones read' : '');
+  } finally { argoBusy = false; }
+}
+function showArgo() {
+  const a = S.argo, prov = $('argo-prov');
+  if (!$('lay-argo').checked) { prov.textContent = 'hidden'; return; }
+  if (!a) return;
+  // the harvest knows only the present: say so when the date shown is another time
+  const off = S.day !== null && Math.abs(S.day * DAY + DAY / 2 - a.generated) > 10 * DAY;
+  prov.innerHTML = `<b>${a.floats.length} floats</b> heard from in the ${a.maxAge} days to ${fmtTime(a.generated)}` +
+    (a.counts?.launched ? `, ${a.counts.launched} probably launched this voyage (red)` : '') +
+    `. From <a href="${ARGO_HOME}">nuyina-argo</a>, harvested from the Argo GDAC every 6 hours: the AAT sector, and near the voyage under way.` +
+    (off ? ` <span class="warn">These are the latest positions and profiles, not those of ${isoDay(S.day)}.</span>` : '');
+}
+
 // ---------- controls ----------
 function fillVars() {
   const sel = $('var');
@@ -709,6 +746,12 @@ $('lay-cur').addEventListener('change', (e) => {
   if (e.target.checked) loadCurrents(); else $('cur-prov').textContent = 'hidden';
   setUrl();
 });
+$('lay-argo').addEventListener('change', (e) => {
+  map.setLayers({ argo: e.target.checked });
+  S.scene?.setLayers({ argo: e.target.checked });
+  loadArgo();
+  setUrl();
+});
 for (const [id, key] of [['lay-ice', 'ice'], ['lay-track', 'track'], ['lay-grat', 'graticule'], ['lay-stations', 'stations']]) {
   $(id).addEventListener('change', (e) => { map.setLayers({ [key]: e.target.checked }); S.scene?.setLayers({ [key]: e.target.checked }); });
 }
@@ -736,7 +779,7 @@ async function setMode(mode) {
       }
     }
     S.scene.activate({ track: S.track, varDef: varDef(), range: S.range, ship: shipNow(), field: S.field, sst: S.sst, surface: S.surface,
-      sstOn: $('lay-sst').checked, marker: S.marker });
+      sstOn: $('lay-sst').checked, marker: S.marker, argo: S.argo, argoOn: $('lay-argo').checked });
     loadSstForChart();
   } else {
     S.scene?.deactivate();
@@ -923,6 +966,7 @@ dataUse.setHeld(() => [
   { name: ['SST day along the track', 'SST days along the track'], items: S.mur?.crops?.values() },
   { name: ['chlorophyll month', 'chlorophyll months'], items: S.chl?.cache.values() },
   { name: ['currents day', 'currents days'], items: S.cur?.cache.values() },
+  { name: ['Argo profile', 'Argo profiles'], items: S.argo?.profiles.values() },
   { name: ['surface field on the map grid', 'surface fields on the map grid'], items: S.surface ? [S.surface.grid] : [] },
   { name: ['ocean section', 'ocean sections'], items: S.scene?.cache.values() },
 ]);
@@ -936,6 +980,7 @@ async function start() {
     await si.probeUpstream();
     return si;
   });
+  loadArgo();
   await pollShip();
   if (!S.ship) refreshForecast(); // pollShip reads it once the ship is known
   try { await loadVoyages(); } catch (e) { $('track-prov').textContent = 'voyage list unavailable: ' + e.message; }
@@ -947,6 +992,7 @@ async function start() {
   if (S.mode === '3d') setMode('3d');
   setInterval(pollShip, 2 * 60e3);
   setInterval(shipChanged, 30e3);
+  setInterval(loadArgo, 30 * 60e3);
   // new sea ice appears once a day: look every 30 minutes, follow it if on the latest day
   setInterval(async () => {
     const si = S.seaice;

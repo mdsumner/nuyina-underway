@@ -18,6 +18,7 @@ const KINDS = [
   { tag: 'BRAN', label: 'Ocean model (BRAN)', re: /bluelink|thredds|bran20/i },
   { tag: 'GEBCO', label: 'Sea floor (GEBCO)', re: /gebco/i },
   { tag: 'track', label: 'Track (AAD WFS)', re: /data\.aad\.gov\.au/i },
+  { tag: 'Argo', label: 'Argo floats', re: /nuyina-argo/i },
   { tag: 'weather', label: 'Weather forecast', re: /open-meteo/i },
   { tag: 'base', label: 'Coastline, voyage list', re: /world-atlas|voyages\.json/i },
 ];

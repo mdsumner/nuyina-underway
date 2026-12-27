@@ -96,6 +96,9 @@ export function elevationColor(z) {
 // point's day, MUR on the day shown, BRAN years
 export const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23'];
 
+// Argo floats: a yellow kept clear of the ship's red, the ice blues and the value ramp
+export const ARGO = '#ffe14d';
+
 // chart and page chrome (dark)
 export const INK = { primary: '#efefef', secondary: '#9c9c9c', grid: '#303030', axis: '#474747', surface: '#191919' };
 

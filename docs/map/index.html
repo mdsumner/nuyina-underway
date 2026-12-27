@@ -82,6 +82,13 @@
       <p class="prov" id="cur-prov">Off until asked for: about 4 MB a day.</p>
     </section>
 
+    <section id="argo">
+      <h2>Argo floats <label class="tog"><input type="checkbox" id="lay-argo" checked> show</label></h2>
+      <p class="note only2d">Each float at its last surfacing; hover (or tap) for its details and its trail over two years.</p>
+      <p class="note only3d" hidden>Each float's newest profile as a column of temperature, on the section's colour scale; hover for values.</p>
+      <p class="prov" id="argo-prov">…</p>
+    </section>
+
     <section>
       <h2>Track <label class="tog"><input type="checkbox" id="lay-track" checked> show</label></h2>
       <label class="field block">Colour by <select id="var"></select></label>
@@ -147,6 +154,7 @@
         <li>Sea surface temperature: <a href="https://podaac.jpl.nasa.gov/dataset/MUR-JPL-L4-GLOB-v4.1">GHRSST MUR v4.1</a> (NASA JPL), Cloud-Optimized GeoTIFFs on <a href="https://source.coop/ausantarctic/ghrsst-mur-v2">source.coop</a>, found through its <a href="https://data.source.coop/ausantarctic/ghrsst-mur-v2/ghrsst-mur-v2.parquet">index</a></li>
         <li>Chlorophyll-a: <a href="https://climate.esa.int/en/projects/ocean-colour/">ESA Ocean Colour CCI v6.0</a> (Plymouth Marine Laboratory, ESA), monthly, merged sensors; Cloud-Optimized GeoTIFFs written from its netCDF files on Pawsey, indexed on <a href="https://data.source.coop/ausantarctic/ausantarctic-scratch/oceancolour/esacci-oc-v6.0-monthly-chlor_a/stac/collection.json">source.coop</a></li>
         <li>Currents: <a href="https://data.marine.copernicus.eu/product/SEALEVEL_GLO_PHY_L4_NRT_008_046/description">Copernicus Marine SEALEVEL_GLO_PHY_L4_NRT_008_046</a> (DUACS, CNES and CLS), surface geostrophic currents from altimetry, from the service's public Zarr store; <a href="https://doi.org/10.48670/moi-00149">doi:10.48670/moi-00149</a></li>
+        <li>Argo floats: collected and made freely available by the <a href="https://argo.ucsd.edu">International Argo Program</a> and the national programs that contribute to it (<a href="https://doi.org/10.17882/42182">doi:10.17882/42182</a>), through <a href="https://mdsumner.github.io/nuyina-argo/">nuyina-argo</a></li>
         <li>Weather: <a href="https://open-meteo.com/">Open-Meteo</a> (CC BY 4.0), from <a href="https://www.ecmwf.int/en/forecasts/datasets/open-data">ECMWF open data</a>, <a href="https://www.meteo.fr/">Météo-France</a> MFWAM and NOAA GFS and WAVEWATCH III</li>
         <li>Sea floor: <a href="https://www.gebco.net/">GEBCO 2026</a>, its <a href="https://data.source.coop/ausantarctic/gebco/GEBCO_2026.tif">Cloud-Optimized GeoTIFF</a> on source.coop; not for navigation</li>
       </ul>

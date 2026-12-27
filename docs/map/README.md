@@ -11,6 +11,7 @@ A static page (no server, no build step) that reads, in the browser:
 | Sea surface temperature, daily, 0.01° | GHRSST MUR v4.1 L4 (NASA JPL) | its STAC GeoParquet index `ghrsst-mur-v2/ghrsst-mur-v2.parquet` (one row a day), then the day's `analysed_sst` Cloud-Optimized GeoTIFF on source.coop |
 | Chlorophyll-a, monthly, 4 km | ESA Ocean Colour CCI v6.0, merged sensors | the month's Cloud-Optimized GeoTIFF on Pawsey Acacia (`aad-derived/esacci-oc/`), written from the netCDF files by raad.virtualize, which indexes them in `ausantarctic-scratch/oceancolour/` |
 | Surface geostrophic currents, daily, 0.125° | Copernicus Marine `SEALEVEL_GLO_PHY_L4_NRT_008_046` (DUACS, near real time) | the service's public ARCO Zarr store (`timeChunked.zarr`, Blosc LZ4) |
+| Argo floats: positions, trails, newest profiles | the Argo GDAC, harvested every 6 hours by [nuyina-argo](https://github.com/mdsumner/nuyina-argo) | that repo's small JSON files on GitHub Pages (`docs/data/`) |
 | Sea floor and land | GEBCO 2026 | its Cloud-Optimized GeoTIFF `gebco/GEBCO_2026.tif` on source.coop |
 | Weather forecast, hourly, 7 days | ECMWF IFS 0.25° with Météo-France MFWAM waves, or NOAA GFS with WAVEWATCH III waves | [Open-Meteo](https://open-meteo.com/) (CC BY 4.0): its forecast and marine APIs for one place, a few kB, with both model pairs in two requests |
 | Ocean temperature, 51 levels | Bluelink ReANalysis BRAN2023 (BRAN2020 before 2010) at NCI | the source.coop index `ausantarctic-scratch/bluelink/bluelink-daily-temp` |
@@ -63,6 +64,13 @@ ice; WAVEWATCH III (GFS) has.
   track coloured by an underway variable, the ship by heading, stations, a
   marker where the ship was on the day shown. Hover (or tap) for values. Arrow
   keys step days.
+- **Argo floats** (both modes): those the nuyina-argo harvest picks, in the AAT
+  sector or near the voyage under way, always at their latest positions
+  whatever date is shown (the panel says so when they differ by more than 10
+  days). Red marks a float probably launched this voyage. On the map, hover
+  for its details and two-year trail. In 3D, the newest profile of each float
+  in the region hangs below it as a column of temperature, on the section's
+  scale, with pressure turned into depth (Saunders 1981).
 - **Ocean surface styling**: shading in colour, colour steps, grey steps or
   none; steps at fixed breaks (SST: 1° to 8°, then 2°; chlorophyll: log
   spaced) or ten equal-area steps of the field in view, which follow the map
@@ -115,7 +123,7 @@ so it rarely needs regenerating: `node scripts/map_voyages.mjs` (about 40 s).
 `?mode=3d&voyage=202526020&date=2025-12-14&var=sbe45_salinity&year=2024&sst=0`:
 every parameter optional (`sst=0` hides the surface field; `surf=chl` shows
 chlorophyll-a, `month=2025-12` picks its month; `shade=csteps|grey|none`,
-`breaks=view` and `iso=0` (no contour lines) style it; `cur=1` shows currents; `murday=1` turns on
+`breaks=view` and `iso=0` (no contour lines) style it; `cur=1` shows currents; `argo=0` hides the Argo floats; `murday=1` turns on
 MUR on the ship's day in the 3D chart; `wx=Casey` or `wx=-60.5,120` puts the
 forecast at a station or a place, `wxm=gfs` picks GFS). Without `voyage` the page shows the voyage under way,
 or the latest one when the ship is in port.
@@ -129,6 +137,7 @@ or the latest one when the ship is in port.
 | `js/mur.js` | MUR days from the STAC GeoParquet index; a day's overview band from its COG; MUR along a track, day by day |
 | `js/chl.js`, `js/cog.js` | ESA CCI chlorophyll-a months and a month's overview band; the ZSTD decoder for geotiff.js |
 | `js/currents.js`, `js/blosc.js` | Copernicus currents from its Zarr store; the Blosc LZ4 decoder |
+| `js/argo.js` | Argo floats from the nuyina-argo harvest: positions, trails, newest profiles |
 | `js/fields.js` | the surface field on the map grid: shading, steps, contours, legend |
 | `js/datause.js` | the "Data used" panel: bytes received by source, requests, what is held |
 | `js/forecast.js` | Open-Meteo forecast at a place, and its panel (three small charts and a readout) |

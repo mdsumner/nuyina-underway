@@ -3,8 +3,9 @@
 import proj4 from 'proj4';
 import { feature } from 'topojson-client';
 import { GRID, MISSING } from './seaice.js';
-import { ICE_LUT, valueColor, hex } from './colors.js';
+import { ICE_LUT, valueColor, hex, ARGO } from './colors.js';
 import { STATIONS } from './underway.js';
+import { floatLines } from './argo.js';
 
 const LAND = 'https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/land-50m.json';
 export const P = proj4('EPSG:4326', GRID.proj);
@@ -76,7 +77,9 @@ export class Map2D {
     this.range = [0, 1];
     this.ship = null;
     this.marker = null;
-    this.layers = { ice: true, sst: true, cur: false, track: true, graticule: true, stations: true };
+    this.floats = [];     // Argo floats (argo.js), and the one under the cursor
+    this.hoverFloat = null;
+    this.layers = { ice: true, sst: true, cur: false, argo: true, track: true, graticule: true, stations: true };
     this.grat = graticule();
     this.stations = STATIONS.map((s) => ({ ...s, xy: fwd(s.lon, s.lat) }));
     this.land = null;
@@ -166,6 +169,11 @@ export class Map2D {
   }
 
   setShip(p) { this.ship = p ? { ...p, xy: fwd(p.lon, p.lat) } : null; this.redraw(); }
+  setFloats(list) {
+    this.floats = list.map((f) => ({ ...f, xy: fwd(f.lon, f.lat), trailXy: f.trail?.map(([lon, lat]) => fwd(lon, lat)) ?? null }));
+    this.hoverFloat = null;
+    this.redraw();
+  }
   setMarker(p) { this.marker = p ? { ...p, xy: fwd(p.lon, p.lat) } : null; this.redraw(); }
   // a place picked for the forecast (not the ship's), drawn as a cross
   setPlace(p) { this.place = p ? { ...p, xy: fwd(p.lon, p.lat) } : null; this.redraw(); }
@@ -230,6 +238,7 @@ export class Map2D {
     if (this.layers.cur && this.currents) this.drawCurrents();
     if (this.layers.graticule) this.drawGratLabels();
     if (this.layers.track) this.drawTrack();
+    if (this.layers.argo) this.drawFloats();
     if (this.layers.stations) this.drawStations();
     this.drawMarker();
     this.drawPlace();
@@ -384,6 +393,33 @@ export class Map2D {
     if (open) ctx.stroke();
   }
 
+  // Argo floats at their last surfacing; the one under the cursor with its trail
+  drawFloats() {
+    const { ctx } = this;
+    const h = this.hoverFloat;
+    if (h?.trailXy?.length > 1) {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      h.trailXy.forEach((p, i) => { const [sx, sy] = this.toScreen(...p); if (i) ctx.lineTo(sx, sy); else ctx.moveTo(sx, sy); });
+      for (const [w, c] of [[4.5, 'rgba(11,11,11,0.75)'], [2, ARGO]]) { ctx.lineWidth = w; ctx.strokeStyle = c; ctx.stroke(); }
+    }
+    for (const f of this.floats) {
+      const [sx, sy] = this.toScreen(...f.xy);
+      if (sx < -20 || sx > this.W + 20 || sy < -20 || sy > this.H + 20) continue;
+      ctx.beginPath(); ctx.arc(sx, sy, f === h ? 6.5 : 4.5, 0, 2 * Math.PI);
+      ctx.fillStyle = ARGO;
+      ctx.strokeStyle = '#0b0b0b';
+      ctx.lineWidth = 2;
+      ctx.fill(); ctx.stroke();
+      if (f.group === 'launched') {
+        ctx.beginPath(); ctx.arc(sx, sy, 9, 0, 2 * Math.PI);
+        ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(11,11,11,0.8)'; ctx.stroke();
+        ctx.lineWidth = 2; ctx.strokeStyle = SHIP; ctx.stroke();
+      }
+    }
+  }
+
   drawStations() {
     const { ctx } = this;
     ctx.font = '12px system-ui, sans-serif';
@@ -459,7 +495,7 @@ export class Map2D {
   probe(sx, sy) {
     const [x, y] = this.toMap(sx, sy);
     const [lon, lat] = inv(x, y);
-    const out = { lon, lat, ice: null, surf: null, cur: null, point: null };
+    const out = { lon, lat, ice: null, surf: null, cur: null, point: null, float: null };
     if (this.surface && this.layers.sst) {
       const v = this.surface.sample(lon, lat);
       if (v === v) out.surf = v;
@@ -473,6 +509,12 @@ export class Map2D {
       }
     }
     let best = 12 * 12;
+    if (this.layers.argo) for (const f of this.floats) {
+      const [px, py] = this.toScreen(...f.xy);
+      const d = (px - sx) ** 2 + (py - sy) ** 2;
+      if (d < best) { best = d; out.float = f; }
+    }
+    if (out.float) return out; // its own lines, not the track's
     for (const p of this.track) {
       const [px, py] = this.toScreen(...p.xy);
       const d = (px - sx) ** 2 + (py - sy) ** 2;
@@ -546,7 +588,10 @@ export class Map2D {
   showTip(sx, sy) {
     if (!this.tip) return;
     const q = this.probe(sx, sy);
-    const lines = [`<b>${fmtLat(q.lat)} ${fmtLon(q.lon)}</b>`];
+    if (q.float !== this.hoverFloat) { this.hoverFloat = q.float; this.redraw(); }
+    const at = q.float ?? q;
+    const lines = q.float ? floatLines(q.float, fmtTime) : [];
+    lines.push(q.float ? `${fmtLat(at.lat)} ${fmtLon(at.lon)}` : `<b>${fmtLat(at.lat)} ${fmtLon(at.lon)}</b>`);
     if (q.ice !== null) lines.push(`sea ice ${q.ice}`);
     if (q.surf !== null) lines.push(this.surface.meta.tip(q.surf));
     if (q.cur) {
@@ -568,5 +613,8 @@ export class Map2D {
     this.tip.style.top = Math.min(sy + 14, this.H - th - 6) + 'px';
   }
 
-  hideTip() { if (this.tip) this.tip.hidden = true; }
+  hideTip() {
+    if (this.tip) this.tip.hidden = true;
+    if (this.hoverFloat) { this.hoverFloat = null; this.redraw(); }
+  }
 }
