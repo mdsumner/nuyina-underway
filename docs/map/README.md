@@ -67,10 +67,14 @@ ice; WAVEWATCH III (GFS) has.
 - **Argo floats** (both modes): those the nuyina-argo harvest picks, in the AAT
   sector or near the voyage under way, always at their latest positions
   whatever date is shown (the panel says so when they differ by more than 10
-  days). Red marks a float probably launched this voyage. On the map, hover
-  for its details and two-year trail. In 3D, the newest profile of each float
+  days). A float probably launched this voyage has a red ring on the map and a
+  white ball in 3D. On the map, hover for its details and two-year trail. In 3D, the newest profile of each float
   in the region hangs below it as a column of temperature, on the section's
-  scale, with pressure turned into depth (Saunders 1981).
+  scale, with pressure turned into depth (Saunders 1981). Click a float for its
+  last three profiles and its two-year drift, drawn at 1000 m (a usual parking
+  depth, not read from the float) or at the sea floor where shallower. Floats
+  are positioned only at the surface, about every 10 days, so the lines between
+  the dots are not measured, and some dots are interpolated under sea ice.
 - **Ocean surface styling**: shading in colour, colour steps, grey steps or
   none; steps at fixed breaks (SST: 1° to 8°, then 2°; chlorophyll: log
   spaced) or ten equal-area steps of the field in view, which follow the map

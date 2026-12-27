@@ -687,7 +687,7 @@ function showArgo() {
   // the harvest knows only the present: say so when the date shown is another time
   const off = S.day !== null && Math.abs(S.day * DAY + DAY / 2 - a.generated) > 10 * DAY;
   prov.innerHTML = `<b>${a.floats.length} floats</b> heard from in the ${a.maxAge} days to ${fmtTime(a.generated)}` +
-    (a.counts?.launched ? `, ${a.counts.launched} probably launched this voyage (red)` : '') +
+    (a.counts?.launched ? `, ${a.counts.launched} probably launched this voyage (ringed red on the map, white in 3D)` : '') +
     `. From <a href="${ARGO_HOME}">nuyina-argo</a>, harvested from the Argo GDAC every 6 hours: the AAT sector, and near the voyage under way.` +
     (off ? ` <span class="warn">These are the latest positions and profiles, not those of ${isoDay(S.day)}.</span>` : '');
 }
@@ -966,7 +966,7 @@ dataUse.setHeld(() => [
   { name: ['SST day along the track', 'SST days along the track'], items: S.mur?.crops?.values() },
   { name: ['chlorophyll month', 'chlorophyll months'], items: S.chl?.cache.values() },
   { name: ['currents day', 'currents days'], items: S.cur?.cache.values() },
-  { name: ['Argo profile', 'Argo profiles'], items: S.argo?.profiles.values() },
+  { name: ['Argo float\'s profiles', 'Argo floats\' profiles'], items: S.argo?.profiles.values() },
   { name: ['surface field on the map grid', 'surface fields on the map grid'], items: S.surface ? [S.surface.grid] : [] },
   { name: ['ocean section', 'ocean sections'], items: S.scene?.cache.values() },
 ]);

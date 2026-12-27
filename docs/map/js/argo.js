@@ -40,21 +40,20 @@ export class Argo {
       return { ...p, lon, lat, t: Date.parse(p.last_profile), trail: trail.get(p.wmo) ?? null, surf: surf.get(p.wmo) ?? null,
         hasProfile: has ? has.has(p.wmo) : true };
     });
-    a.profiles = new Map(); // wmo -> promise of its newest profile or null
+    a.profiles = new Map(); // wmo -> promise of its recent profiles
     return a;
   }
 
-  // newest profile { cycle, t, lon, lat, pres, temp, psal, depth }, or null if there is none
-  profile(f) {
-    if (!f.hasProfile) return Promise.resolve(null);
+  // recent profiles (the harvest keeps three), newest first:
+  // [{ cycle, t, lon, lat, pres, temp, psal, depth }]
+  recent(f) {
+    if (!f.hasProfile) return Promise.resolve([]);
     if (!this.profiles.has(f.wmo)) {
-      const p = getJson(`profiles/${f.wmo}.json`).then((d) => {
-        const q = d.profiles.reduce((a, b) => (!a || b.date > a.date ? b : a), null);
-        if (!q || !(q.pres?.length > 1)) return null;
-        return { cycle: q.cycle, t: Date.parse(q.date), lon: q.lon, lat: q.lat, pres: Float32Array.from(q.pres),
+      const p = getJson(`profiles/${f.wmo}.json`).then((d) => d.profiles.filter((q) => q.pres?.length > 1)
+        .map((q) => ({ cycle: q.cycle, t: Date.parse(q.date), lon: q.lon, lat: q.lat, pres: Float32Array.from(q.pres),
           temp: Float32Array.from(q.temp, (v) => v ?? NaN), psal: Float32Array.from(q.psal ?? [], (v) => v ?? NaN),
-          depth: Float32Array.from(q.pres, (v) => depthOf(v, q.lat)) };
-      });
+          depth: Float32Array.from(q.pres, (v) => depthOf(v, q.lat)) }))
+        .sort((a, b) => b.t - a.t));
       p.catch(() => this.profiles.delete(f.wmo));
       this.profiles.set(f.wmo, p);
     }

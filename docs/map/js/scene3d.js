@@ -27,6 +27,7 @@ const TEMP_DOMAIN = TEMP.domain;
 const NO_VALUE = '#5c5c5c';
 const ISOTHERMS = [-1, 0, 1, 2, 3, 4, 6, 8, 10, 12, 15];
 const SHIP = '#ff5a6e';
+const PARK = 1000; // m: a usual Argo parking depth, where a float's drift is drawn
 
 const linear = (rgb) => new THREE.Color().setRGB(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, THREE.SRGBColorSpace);
 
@@ -128,6 +129,8 @@ export class Scene3D {
     this.markMat = new LineMaterial({ color: 0xefefef, linewidth: 2, worldUnits: false, transparent: true, depthTest: false });
     // Argo profile columns: opaque, so the surface drape lies over them
     this.argoMat = new LineMaterial({ vertexColors: true, linewidth: 5, worldUnits: false });
+    this.pathMat = new LineMaterial({ color: ARGO, linewidth: 2, worldUnits: false, transparent: true, depthTest: false });
+    this.floatSel = null; // WMO number of the float clicked
     this.chart = new LineChart($('chart-body'));
     this.branP = Bran.open();
     this.cache = new Map(); // `${day}|${trackKey}|${points}|${levels}` -> section promise
@@ -179,6 +182,7 @@ export class Scene3D {
     this.caseMat.resolution.set(w, h);
     this.markMat.resolution.set(w, h);
     this.argoMat.resolution.set(w, h);
+    this.pathMat.resolution.set(w, h);
   }
 
   tipEl() { return this.el.querySelector('.tip'); }
@@ -289,7 +293,7 @@ export class Scene3D {
     $('exag').addEventListener('input', (e) => {
       this.exag = Number(e.target.value);
       $('exag-v').textContent = `${this.exag}×`;
-      for (const m of [this.terrain, this.curtain, this.argoObj?.userData.columns]) if (m) m.scale.y = this.exag;
+      for (const m of [this.terrain, this.curtain, this.argoObj?.userData.columns, this.argoObj?.userData.path]) if (m) m.scale.y = this.exag;
       this.placeStations();
       this.buildMarker();
     });
@@ -303,7 +307,9 @@ export class Scene3D {
     c.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; this.tipEl().hidden = true; });
     c.addEventListener('pointerup', (e) => {
       // a tap on a touch screen, which has no hover: the values there
-      if (down && e.pointerType !== 'mouse' && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 8) this.probe(e);
+      const d = down ? Math.hypot(e.clientX - down[0], e.clientY - down[1]) : Infinity;
+      if (e.button === 0 && d < (e.pointerType === 'mouse' ? 4 : 8)) this.selectFloat(this.pick(e)?.hit?.object.userData.float?.wmo ?? null);
+      if (e.pointerType !== 'mouse' && d < 8) this.probe(e);
       down = null;
     });
     c.addEventListener('pointermove', (e) => { if (!down) this.probe(e); });
@@ -322,7 +328,7 @@ export class Scene3D {
       this.world.remove(o);
       o.traverse?.((n) => {
         n.geometry?.dispose?.();
-        if (n.material && n.material !== this.lineMat && n.material !== this.argoMat) { n.material.map?.dispose?.(); n.material.dispose?.(); }
+        if (n.material && n.material !== this.lineMat && n.material !== this.argoMat && n.material !== this.pathMat) { n.material.map?.dispose?.(); n.material.dispose?.(); }
         if (n.isCSS2DObject) n.element.remove();
       });
     }
@@ -407,6 +413,7 @@ export class Scene3D {
     this.world.add(mesh);
     this.placeStations();
     this.buildMarker();
+    this.buildPath(); // it keeps above the sea floor
     this.applyVisibility();
   }
 
@@ -576,48 +583,114 @@ export class Scene3D {
     if (!g || !this.layers.argo) return;
     const inside = (p) => { const [x, y] = fwd(p.lon, p.lat); return x >= g.x0 && x <= g.x1 && y >= g.y0 && y <= g.y1; };
     const near = (argo?.floats ?? []).filter(inside);
-    const profs = await Promise.all(near.map((f) => argo.profile(f).catch(() => null)));
+    const profs = await Promise.all(near.map((f) => argo.recent(f).catch(() => [])));
     if (token !== this.argoToken) return;
     if (this.argoObj) {
       this.world.remove(this.argoObj);
-      this.argoObj.traverse((n) => { n.geometry?.dispose?.(); if (n.material && n.material !== this.argoMat) n.material.dispose(); });
+      this.disposeArgo(this.argoObj);
       this.argoObj = null;
     }
     const R = (g.x1 - g.x0) / 1000;
     const grp = new THREE.Group(), columns = new THREE.Group();
     const ball = new THREE.SphereGeometry(R / 190, 14, 10);
-    const mat = new THREE.MeshBasicMaterial({ color: ARGO }), matNew = new THREE.MeshBasicMaterial({ color: SHIP });
+    const mat = new THREE.MeshBasicMaterial({ color: ARGO }), matNew = new THREE.MeshBasicMaterial({ color: '#ffffff' });
     near.forEach((f, j) => {
-      const q = profs[j], at = q && inside(q) ? q : f;
+      const q = profs[j][0], at = q && inside(q) ? q : f;
       const m = new THREE.Mesh(ball, f.group === 'launched' ? matNew : mat);
       m.position.copy(this.toScene(at.lon, at.lat, R / 190));
       m.userData = { kind: 'float', float: f };
       grp.add(m);
-      if (at !== q) return;
-      const pos = [], col = [], level = [];
-      const v = this.toScene(q.lon, q.lat);
-      q.temp.forEach((t, k) => {
-        const rgb = valueColor(t, TEMP_DOMAIN[0], TEMP_DOMAIN[1], TEMP.gamma);
-        if (!rgb) return;
-        const c = linear(rgb);
-        pos.push(v.x, -q.depth[k] / 1000, v.z);
-        col.push(c.r, c.g, c.b);
-        level.push(k);
-      });
-      if (level.length < 2) return;
-      const geo = new LineGeometry();
-      geo.setPositions(pos);
-      geo.setColors(col);
-      const line = new Line2(geo, this.argoMat);
-      line.userData = { kind: 'profile', float: f, profile: q, level };
-      columns.add(line);
+      m.userData.profiles = profs[j];
+      const line = at === q ? this.profileColumn(f, q) : null;
+      if (line) columns.add(line);
     });
     columns.scale.y = this.exag;
     grp.add(columns);
     grp.userData.columns = columns;
     this.argoObj = grp;
     this.world.add(grp);
+    this.buildPath();
     this.applyVisibility();
+  }
+
+  disposeArgo(o) {
+    o.traverse((n) => {
+      n.geometry?.dispose?.();
+      if (n.material && n.material !== this.argoMat && n.material !== this.pathMat) n.material.dispose();
+      if (n.isCSS2DObject) n.element.remove();
+    });
+  }
+
+  // a profile as a line down from the surface, coloured by temperature
+  profileColumn(f, q) {
+    const pos = [], col = [], level = [];
+    const v = this.toScene(q.lon, q.lat);
+    q.temp.forEach((t, k) => {
+      const rgb = valueColor(t, TEMP_DOMAIN[0], TEMP_DOMAIN[1], TEMP.gamma);
+      if (!rgb) return;
+      const c = linear(rgb);
+      pos.push(v.x, -q.depth[k] / 1000, v.z);
+      col.push(c.r, c.g, c.b);
+      level.push(k);
+    });
+    if (level.length < 2) return null;
+    const geo = new LineGeometry();
+    geo.setPositions(pos);
+    geo.setColors(col);
+    const line = new Line2(geo, this.argoMat);
+    line.userData = { kind: 'profile', float: f, profile: q, level };
+    return line;
+  }
+
+  // a click on a float or its columns selects it, anywhere else clears it
+  selectFloat(wmo) {
+    if (wmo === this.floatSel) return;
+    this.floatSel = wmo;
+    this.buildPath();
+  }
+
+  // The selected float: its earlier profiles, and its positions over two years
+  // joined at the parking depth. It is only positioned at the surface, so the
+  // dots are the data and the line between them is not measured.
+  buildPath() {
+    const grp = this.argoObj;
+    if (!grp) return;
+    if (grp.userData.path) { grp.remove(grp.userData.path); this.disposeArgo(grp.userData.path); grp.userData.path = null; }
+    let ball = null;
+    for (const m of grp.children) if (m.userData.kind === 'float') {
+      const on = m.userData.float.wmo === this.floatSel;
+      m.scale.setScalar(on ? 1.5 : 1);
+      if (on) ball = m;
+    }
+    if (!ball) return;
+    const f = ball.userData.float, path = new THREE.Group();
+    for (const q of (ball.userData.profiles ?? []).slice(1)) { const c = this.profileColumn(f, q); if (c) path.add(c); }
+    const pos = [];
+    for (const [lon, lat] of f.trail ?? []) {
+      const z = this.elevationAt(lon, lat);
+      const v = this.toScene(lon, lat, -Math.min(PARK, Number.isFinite(z) ? Math.max(0, -z) : PARK) / 1000);
+      pos.push(v.x, v.y, v.z);
+    }
+    if (pos.length > 3) {
+      const geo = new LineGeometry();
+      geo.setPositions(pos);
+      const line = new Line2(geo, this.pathMat);
+      line.renderOrder = 4;
+      const dots = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)),
+        new THREE.PointsMaterial({ color: ARGO, size: 6 * this.renderer.getPixelRatio(), sizeAttenuation: false, transparent: true, depthTest: false }));
+      dots.renderOrder = 4;
+      path.add(line, dots);
+    }
+    const lab = document.createElement('div');
+    lab.className = 'label3d';
+    lab.textContent = `Argo ${f.wmo}`;
+    const o = new CSS2DObject(lab);
+    o.position.copy(ball.position).setY(ball.position.y / this.exag);
+    o.center.set(-0.15, 1.2);
+    path.add(o);
+    path.scale.y = this.exag;
+    grp.userData.path = path;
+    grp.add(path);
   }
 
   // A ring at the surface (white on a dark band, as in 2D), a plumb line from
@@ -903,16 +976,20 @@ export class Scene3D {
     return hs.find((o) => o.object.userData.kind === 'float' && o.object.userData.float === h.object.userData.float) ?? h;
   }
 
-  probe(e) {
-    const tip = this.tipEl();
+  pick(e) {
     const targets = [this.curtain, this.terrain, ...(this.argoObj?.children ?? [])].filter((m) => m && m.visible && (m.parent !== this.argoObj || this.argoObj.visible));
-    if (!targets.length) { tip.hidden = true; return; }
+    if (!targets.length) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
     const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
     const ray = new THREE.Raycaster();
     ray.params.Line2 = { threshold: 5 }; // px beyond the column's own width
     ray.setFromCamera(ndc, this.camera);
-    const hit = this.pickHit(ray.intersectObjects(targets, true));
+    return { hit: this.pickHit(ray.intersectObjects(targets, true)), ray, rect };
+  }
+
+  probe(e) {
+    const tip = this.tipEl();
+    const { hit, ray, rect } = this.pick(e) ?? {};
     if (!hit) { tip.hidden = true; return; }
     const lines = [];
     const ud = hit.object.userData;
