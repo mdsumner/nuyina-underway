@@ -153,5 +153,18 @@ The landing page for everything Nuyina underway is
   [mdsumner/seaice.map](https://github.com/mdsumner/seaice.map), the targets
   pipeline that rendered sea ice PNGs to Pawsey object storage.
 
+- `docs/horizon/` here: what is visible from the ship, at
+  <https://mdsumner.github.io/nuyina-underway/horizon/>. One WFS call for the
+  last public position (or `?lat=&lon=`), REMA v2 10 m mosaic COGs read at
+  20 m from the PGC S3 bucket, and SCAR gazetteer names from the AAD
+  GeoServer, all in the browser; renders a true-perspective panorama with
+  occlusion and labels only the names in sight.
+  Near Casey it has a linked flat map and reads small copies kept in the
+  repository, about 1.3 MB for a first view: `scripts/casey_sheets.py` cuts the
+  AADC 1:50,000 sheets (GeoTIFFs from casey-ice) into tiles,
+  `scripts/casey_dem.py` packs REMA, and `scripts/casey_names.py` saves the
+  gazetteer names. After rebuilding any of them, change `NAME` in
+  `docs/horizon/keep.js` so browsers drop their old copies.
+
 Archived and folded: nuyina-proximal (now `docs/proximal/` in
 nuyina-underway), nuyina.envdata (now `envdata/` in nuyina.underway).
