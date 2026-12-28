@@ -38,12 +38,15 @@ input{font:inherit;font-size:16px;min-height:44px;padding:0 10px;border:1px soli
 details{margin:16px 0}
 #map{display:block;width:100%;height:min(560px,70vh);touch-action:none;cursor:crosshair;border-block:1px solid var(--edge)}
 #mz{position:absolute;right:10px;top:10px;display:grid;gap:6px}#mz button{width:44px;padding:0;font-size:20px}
+#moved{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);z-index:5;display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:max-content;max-width:calc(100vw - 24px);padding:10px 12px;border:1px solid var(--edge);border-left:4px solid var(--red);border-radius:6px;background:var(--panel)}
+#moved[hidden]{display:none}
 </style>
 </head>
 <body>
 <header>
 <h1>What you can see from the ship</h1>
 <p class="sub" id="where">Loading...</p>
+<button id="back" hidden>Back to the ship</button>
 </header>
 <main>
 <div class="bar"><span class="sub">Ship:</span><button data-r="0">Bow</button><button data-r="90">Stbd</button><button data-r="180">Stern</button><button data-r="270">Port</button>
@@ -69,12 +72,13 @@ details{margin:16px 0}
 <button data-stn="-66.2823,110.5278">Casey</button><button data-stn="-68.5766,77.9674">Davis</button><button data-stn="-67.6026,62.8738">Mawson</button>
 <label class="sub" for="eye">Eye height above sea (m)</label><input id="eye" type="number" value="20" min="1" max="2000"></div>
 <details><summary>How this works</summary>
-<p>The view is a true perspective from the eye height above sea level, drawn out to 20 km from REMA v2 elevation (10 m mosaic, read at 20 m) with earth curvature and refraction, so nearer land hides what is behind it. Height x2 stretches it vertically, since the real view is very flat. Names come from the SCAR Composite Gazetteer (Australian names where several countries name the same feature); only those in sight are labelled unless you ask for hidden ones. The wharf and lower fuel farm are placed from AADC map 16324 (October 2025); the ground there is smoothed to 20 m, and buildings and tanks are not drawn.</p>
-<p>The ship position is one request to the AAD GeoServer for the newest public Nuyina underway record, made when the page opens or when you press Last ship position. Nothing refreshes on its own. Near Casey a first view downloads about 1.3 MB, which the browser then keeps; other places need about 10 MB. A typed location works anywhere REMA covers; the address bar keeps it so the link can be shared.</p>
+<p>The view is a true perspective from the eye height above sea level, drawn out to 20 km from REMA v2 elevation (10 m mosaic, read at 20 m) with earth curvature and refraction, so nearer land hides what is behind it. Height x2 stretches it vertically, since the real view is very flat. Names come from the SCAR Composite Gazetteer (Australian names where several countries name the same feature); only those in sight are labelled unless you ask for hidden ones. Islands, hills, stations and the like come first, and smaller features fill the gaps between them; All names shows the rest. The wharf and lower fuel farm are placed from AADC map 16324 (October 2025); the ground there is smoothed to 20 m, and buildings and tanks are not drawn.</p>
+<p>The ship position is one request to the AAD GeoServer for the newest public Nuyina underway record, made when the page opens or when you press Last ship position. While the page shows the ship's view it asks again every 5 minutes, and offers an Update view button if the ship has moved 50 m or turned 15&deg;; the view never changes on its own. Near Casey a first view downloads about 1.3 MB, which the browser then keeps; other places need about 10 MB. A typed location works anywhere REMA covers; the address bar keeps it so the link can be shared.</p>
 <p>The flat map, near Casey only, is the Australian Antarctic Data Centre's five 1:50,000 Windmill Islands sheets (map catalogue 16007 to 16011, edition 12, September 2023), joined as printed, so their legends and the Frazier Islands inset sit where the sheets put them. Dark ground cannot be seen from the viewpoint. It is a reference copy: use the station's current maps for limits, routes and protected areas.</p>
 <p>Photo: face the way you took it and pick the photo. Turn on Drag to align and drag it until its coastline sits on the drawn one, then fine-tune with the buttons. Photos stay in this browser only.</p>
 <p>Not for navigation.</p>
 </details>
+<div id="moved" role="status" hidden><span id="movedt"></span><button id="upd">Update view</button><button id="later">Not now</button></div>
 </main>
 <footer class="sub"><p>Elevation: REMA v2 (Howat et al., Polar Geospatial Center, CC-BY-4.0). Place names: SCAR Composite Gazetteer of Antarctica via the Australian Antarctic Data Centre. Map sheets: <a href="https://data.aad.gov.au/map-catalogue/map/16007">Australian Antarctic Data Centre</a>, &copy; Commonwealth of Australia 2023, CC BY 4.0. Ship data: AAD Nuyina underway WFS. Part of <a href="../">nuyina-underway</a>.</p></footer>
 <script type="module" src="horizon.js"></script>

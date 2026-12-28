@@ -159,6 +159,8 @@ The landing page for everything Nuyina underway is
   20 m from the PGC S3 bucket, and SCAR gazetteer names from the AAD
   GeoServer, all in the browser; renders a true-perspective panorama with
   occlusion and labels only the names in sight.
+  While open on the ship's view it asks for the position every 5 minutes and
+  offers an update once the ship has moved 50 m or turned 15 degrees.
   Near Casey it has a linked flat map and reads small copies kept in the
   repository, about 1.3 MB for a first view: `scripts/casey_sheets.py` cuts the
   AADC 1:50,000 sheets (GeoTIFFs from casey-ice) into tiles,

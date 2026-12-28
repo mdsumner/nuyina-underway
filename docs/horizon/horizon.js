@@ -2,7 +2,8 @@
 // Terrain from REMA v2 and names from the SCAR Composite Gazetteer: near Casey from
 // small copies kept here (dem/, names.json), so the page works over a ship's link;
 // elsewhere from the PGC mosaic COGs on S3 and the AAD GeoServer WFS. The default
-// viewpoint is one WFS call for the last public Nuyina position. Nothing polls.
+// viewpoint is one WFS call for the last public Nuyina position. While that view is
+// open the position is asked for again every CHECK ms, and a button offers the new one.
 import proj4 from 'proj4';
 import { latest } from '../map/js/underway.js';
 import { openMap } from './map.js';
@@ -32,7 +33,7 @@ const st = {
   img: null,     // blob URLs of the render, SLICES of them from north round
   pt: null,      // {e, n, b, d, h, v, a}: ground picked on the map or in the view
   vex: 2, zb: innerWidth < 600 ? 1 : 2, eye: 20,
-  sel: null, showHid: false, allN: false,
+  sel: null, showHid: false, allN: false, fill: new Set(),
   photos: [], cur: -1,
 };
 const ppd = () => st.zb * 20;
@@ -288,9 +289,9 @@ function groundAt(b, a) {
 let ctl = null;
 async function load(site) {
   ctl?.abort(); ctl = new AbortController(); const sg = ctl.signal;
-  st.site = site; st.geo = frame(site.lat, site.lon); st.dem = null; st.sel = null; st.pt = null;
+  st.site = site; st.geo = frame(site.lat, site.lon); st.dem = null; st.sel = null; st.pt = null; $('moved').hidden = true;
   history.replaceState(null, '', site.ship ? location.pathname : `?lat=${site.lat.toFixed(5)}&lon=${site.lon.toFixed(5)}`);
-  $('where').textContent = site.label;
+  $('where').textContent = site.label; $('back').hidden = !!site.ship;
   try {
     const [dem, fs] = await Promise.all([readDem(st.geo, sg), names(site.lat, site.lon, sg).catch((e) => { if (e.name === 'AbortError') throw e; return null; })]);
     if (sg.aborted) return;
@@ -300,7 +301,7 @@ async function load(site) {
     visibility(); await redrawAll(); if (sg.aborted) return;
     const vis = st.feats.filter((f) => f.v).length;
     say(`${fs ? `${vis} of ${fs.length} named places within ${R / 1000} km are in sight.` : 'The place names did not load.'} Eye ${Math.round(st.eyeAbs)} m above the sea${st.ground > 0.5 ? ` (ground here ${Math.round(st.ground)} m)` : ''}; sea level taken as ${dem.sea.toFixed(1)} m on the REMA ellipsoid.`);
-    look(site.heading ?? 0);
+    look(site.face ?? (site.heading == null ? 0 : (site.heading + 180) % 360));
     await drawMap(); onScroll();
   } catch (e) { if (e.name !== 'AbortError') { say('Could not load: ' + e.message); pano.innerHTML = ''; $('flat').hidden = true; } }
 }
@@ -314,10 +315,20 @@ async function redrawAll() {
 const pano = $('pano');
 const MAJOR = new Set(['Station', 'Island', 'Peninsula', 'Hill', 'Peak', 'Cape', 'Promontory', 'Glacier', 'Nunatak', 'Mountain', 'Range']);
 const major = (f) => f.up != null || MAJOR.has(f.t);
-const showLab = (f) => st.allN || major(f);
+const showLab = (f) => st.allN || major(f) || st.fill.has(f);
+// lesser names in sight (coves, outcrops, rocks), nearest first, where the main ones leave room
+const GAP = 60;            // px clear either side
+function fillGaps() {
+  const p = ppd(), at = st.feats.filter((f) => f.v && major(f)).map((f) => f.b); st.fill = new Set();
+  for (const f of st.feats.filter((x) => x.v && !major(x)).sort((a, b) => a.d - b.d)) {
+    if (at.some((b) => Math.abs((f.b - b + 540) % 360 - 180) * p < GAP)) continue;
+    at.push(f.b); st.fill.add(f);
+  }
+}
 
 function draw() {
   if (!st.img) return;
+  fillGaps();
   const p = ppd(), W = Math.round(720 * p), x0 = -180, X = (b) => (b - x0) * p, RU = 56, vs = p * st.vex;
   const yA = (a) => RU + (AMAX - a) * vs, IH = (AMAX - AMIN) * vs, H = RU + IH + 4;
   let s = `<div style="position:relative;width:${W}px;height:${H}px">`;
@@ -396,7 +407,7 @@ pano.addEventListener('click', (e) => {
 const press = (sel, el) => document.querySelectorAll(sel).forEach((x) => x.setAttribute('aria-pressed', x === el));
 document.querySelectorAll('[data-r]').forEach((b) => b.onclick = () => look((st.site?.heading ?? 0) + +b.dataset.r, true));
 document.querySelectorAll('[data-b]').forEach((b) => b.onclick = () => look(+b.dataset.b, true));
-document.querySelectorAll('[data-z]').forEach((b) => b.onclick = () => { st.zb = +b.dataset.z; press('[data-z]', b); draw(); });
+document.querySelectorAll('[data-z]').forEach((b) => b.onclick = () => { st.zb = +b.dataset.z; press('[data-z]', b); draw(); syncMap(); });
 document.querySelectorAll('[data-v]').forEach((b) => b.onclick = async () => { const c = centre(); st.vex = +b.dataset.v; press('[data-v]', b); await redrawAll(); look(c); });
 $('hid').onclick = () => { st.showHid = !st.showHid; $('hid').setAttribute('aria-pressed', st.showHid); draw(); syncMap(); };
 $('all').onclick = () => { st.allN = !st.allN; $('all').setAttribute('aria-pressed', st.allN); draw(); syncMap(); };
@@ -404,24 +415,52 @@ $('shade').onclick = () => { const on = $('shade').getAttribute('aria-pressed') 
 $('mi').onclick = () => flat?.zoom(1 / 1.6); $('mo').onclick = () => flat?.zoom(1.6);
 $('brg').addEventListener('change', (e) => { const v = parseFloat(e.target.value); if (!isNaN(v)) look(v, true); });
 $('eye').addEventListener('change', async (e) => { const v = parseFloat(e.target.value); if (!isNaN(v) && v > 0 && v < 2000 && st.dem) { const c = centre(); st.eye = v; setEye(); visibility(); st.pt = null; $('info').textContent = 'Tap a name for its bearing, distance and height.'; await redrawAll(); look(c); flat?.update({ names: mapNames(), hidden: hiddenGround(), point: null }); } });
-$('ship').onclick = () => loadShip();
+$('ship').onclick = $('back').onclick = () => loadShip();
 $('go').onclick = () => {
   const lat = parseFloat($('lat').value), lon = parseFloat($('lon').value);
   if (isNaN(lat) || isNaN(lon) || lat > -50 || lat < -90) { say('Give a latitude south of 50S (negative) and a longitude.'); return; }
-  load({ lat, lon, heading: null, label: `${Math.abs(lat).toFixed(4)}\u00b0S ${lon.toFixed(4)}\u00b0${lon < 0 ? 'W' : 'E'}, typed location` });
+  load({ lat, lon, heading: null, label: `${Math.abs(lat).toFixed(4)}\u00b0S ${lon.toFixed(4)}\u00b0${lon < 0 ? 'W' : 'E'}, chosen viewpoint` });
 };
 document.querySelectorAll('[data-stn]').forEach((b) => b.onclick = () => { const [lat, lon] = b.dataset.stn.split(',').map(Number); $('lat').value = lat; $('lon').value = lon; $('go').click(); });
+
+// face: bearing to open on, else the stern
+function showShip(p, face) {
+  told = null; asked = Date.now();
+  const when = new Date(p.t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  $('lat').value = p.lat.toFixed(5); $('lon').value = p.lon.toFixed(5);
+  load({ lat: p.lat, lon: p.lon, heading: p.heading, ship: true, face, label: `Last public Nuyina position: ${Math.abs(p.lat).toFixed(4)}\u00b0S ${Math.abs(p.lon).toFixed(4)}\u00b0${p.lon < 0 ? 'W' : 'E'}${p.heading == null ? '' : `, heading ${Math.round(p.heading)}\u00b0`}, at ${when} (your time).` });
+}
 
 async function loadShip() {
   say('Asking the AAD GeoServer for the last public Nuyina position...');
   try {
     const p = await latest();
     if (!p) throw new Error('no position');
-    const when = new Date(p.t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-    $('lat').value = p.lat.toFixed(5); $('lon').value = p.lon.toFixed(5);
-    load({ lat: p.lat, lon: p.lon, heading: p.heading, ship: true, label: `Last public Nuyina position: ${Math.abs(p.lat).toFixed(4)}\u00b0S ${Math.abs(p.lon).toFixed(4)}\u00b0${p.lon < 0 ? 'W' : 'E'}${p.heading == null ? '' : `, heading ${Math.round(p.heading)}\u00b0`}, at ${when} (your time).` });
+    showShip(p);
   } catch (e) { say('Could not get the ship position: ' + e.message); }
 }
+
+// has the ship moved since this view was drawn? Only offers: the view never changes by itself
+const CHECK = 5 * 60e3, FAR = 50, TURN = 15;   // ms, m, degrees
+let told = null, asked = 0, fresh = null;      // told: the position last waved away
+const apart = (a, b) => {
+  const n = (b.lat - a.lat) * 111320, e = (b.lon - a.lon) * 111320 * Math.cos(a.lat * Math.PI / 180);
+  return { d: Math.hypot(e, n), turn: a.heading == null || b.heading == null ? 0 : Math.abs((b.heading - a.heading + 540) % 360 - 180) };
+};
+const matters = (x) => x.d >= FAR || x.turn >= TURN;
+async function checkShip() {
+  const s = st.site; if (!s?.ship || document.hidden || Date.now() - asked < CHECK) return;
+  asked = Date.now();
+  const p = await latest().catch(() => null); if (p?.lat == null || p.lon == null || st.site !== s) return;
+  const x = apart(s, p), on = matters(x) && (!told || matters(apart(told, p)));
+  fresh = p; $('moved').hidden = !on; if (!on) return;
+  const d = x.d < 1000 ? `${Math.round(x.d / 10) * 10} m` : `${(x.d / 1000).toFixed(1)} km`;
+  $('movedt').textContent = `The ship has ${x.d >= FAR ? `moved ${d}` : `turned ${Math.round(x.turn)}\u00b0`} since this view was drawn.`;
+}
+$('upd').onclick = () => showShip(fresh, centre());
+$('later').onclick = () => { told = fresh; $('moved').hidden = true; };
+setInterval(checkShip, 20e3);                  // asks only once CHECK has passed
+document.addEventListener('visibilitychange', checkShip);
 
 // ---- photos (kept in this browser only) ----
 let mv = false, drag = null;
