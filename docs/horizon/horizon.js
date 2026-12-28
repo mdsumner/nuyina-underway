@@ -20,7 +20,7 @@ const RES = 20;            // DEM cell size used, m (10 m COG, first overview)
 const REFF = 6371000 * 7 / 6;
 const PPD = 30;            // rendered px per degree, horizontal
 const SLICES = 4;          // one 10800 px wide image is too big for some graphics hardware
-const AMAX = 3, AMIN = -3; // rendered vertical range, degrees
+const AMAX = 5, AMIN = -6; // rendered vertical range, degrees
 
 const $ = (i) => document.getElementById(i);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -36,7 +36,9 @@ const st = {
   vex: 2, zb: innerWidth < 600 ? 1 : 2, eye: 20,
   sel: null, showHid: false, allN: false, fill: new Set(),
   photos: [], cur: -1,
+  cam: null,     // {url, b, op}: a straightened camera picture, centred on bearing b
 };
+const CASEY = { lat: -66.2821, lon: 110.5275 };
 const ppd = () => st.zb * 20;
 // eye height above sea: the input, or 2 m above the ground if the point is on land
 function setEye() { st.ground = hAt(0, 0); st.eyeAbs = Math.max(st.eye, st.ground + 2); }
@@ -57,24 +59,32 @@ function frame(lat, lon) {
 const toLocal = (g, x, y) => { const dx = x - g.x0, dy = y - g.y0; return [g.inv[0] * dx + g.inv[1] * dy, g.inv[2] * dx + g.inv[3] * dy]; };
 
 // REMA round Casey, cut small for slow links by scripts/casey_dem.py. Calls put(value, x, y)
-// for each cell of the box; false if the box is not all inside those tiles.
+// for each cell of the box; false if the box is not all inside those tiles. scripts/casey_near.py
+// adds what the ground is (cover) and a sharper patch round Newcomb Bay (near), returned here.
 const here = (f) => new URL(f, import.meta.url).href;
 async function caseyDem(xa, xb, ya, yb, put, signal) {
   const ix = await (await keep(here('./dem/index.json'), signal)).json(), T = ix.km * 1000, n = ix.n;
   if (xa < ix.x0 * 1000 || xb > ix.x1 * 1000 || ya < ix.y0 * 1000 || yb > ix.y1 * 1000) return false;
   const want = ix.tiles.map((t) => t.split('_').map((v) => v * 1000)).filter(([x, y]) => x < xb && x + T > xa && y < yb && y + T > ya);
+  const raw = async (f) => new Uint8Array(await new Response((await keep(here(f), signal)).body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  const undo = (b, nx, ny) => {
+    const z = new Int16Array(nx * ny);
+    for (let i = 0, k = 0; i < ny; i++) for (let j = 0; j < nx; j++, k++) z[k] = (b[k] | b[k + nx * ny] << 8) + (j ? z[k - 1] : 0) + (i ? z[k - nx] : 0) - (i && j ? z[k - nx - 1] : 0);
+    return z;
+  };
+  const q = ix.near, close = q && Math.hypot(q.x0 + q.nx * q.res / 2 - (xa + xb) / 2, q.y1 - q.ny * q.res / 2 - (ya + yb) / 2) < 12000;
+  const extra = Promise.all([raw('./dem/cover.bin'), close && raw('./dem/near.bin'), close && raw('./dem/nearcover.bin')]);
+  extra.catch(() => {});
   let done = 0; const tell = () => say(`Reading elevation, ${done} of ${want.length} pieces...`); tell();
   await Promise.all(want.map(async ([x, y]) => {
-    const r = await keep(here(`./dem/${x / 1000}_${y / 1000}.bin`), signal);
-    const b = new Uint8Array(await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
-    const z = new Int16Array(n * n), c = T / n;
+    const z = undo(await raw(`./dem/${x / 1000}_${y / 1000}.bin`), n, n), c = T / n;
     for (let i = 0, k = 0; i < n; i++) for (let j = 0; j < n; j++, k++) {
-      z[k] = (b[k] | b[k + n * n] << 8) + (j ? z[k - 1] : 0) + (i ? z[k - n] : 0) - (i && j ? z[k - n - 1] : 0);
       if (z[k] !== -32768) put(z[k] * ix.unit, x + (j + 0.5) * c, y + T - (i + 0.5) * c);
     }
     done++; if (!signal.aborted) tell();
   }));
-  return true;
+  const [cover, zn, cn] = await extra;
+  return { cover: { c: cover, x0: ix.x0 * 1000, y1: ix.y1 * 1000, nx: (ix.x1 - ix.x0) * 1000 / RES }, near: close && { ...q, h: Float32Array.from(undo(zn, q.nx, q.ny), (v) => v * ix.unit), c: cn } };
 }
 
 // read a square of DEM (EPSG:3031 cells of RES m) covering the view radius
@@ -128,57 +138,73 @@ async function readDem(g, signal) {
   for (const [k, c] of hist) { if (k < lo) lo = k; }
   for (const [k, c] of hist) { if (k <= lo + 300 && c > best) { best = c; sea = k / 10; } }
   for (let i = 0; i < out.length; i++) { const v = out[i]; out[i] = v < -9000 ? 0 : Math.max(0, v - sea < 0.3 ? 0 : v - sea); }
-  return { h: out, n, xa, yb, sea };
+  const near = small && small.near;
+  if (near) for (let i = 0; i < near.h.length; i++) { const v = near.h[i] - sea; near.h[i] = v < 0.3 ? 0 : v; }
+  return { h: out, n, xa, yb, sea, cover: small && small.cover, near };
 }
 
-// height (m above sea) at local east/north, bilinear
-function hAt(e, nn) {
-  const g = st.geo, d = st.dem;
-  const x = g.x0 + e * g.ex + nn * g.nx, y = g.y0 + e * g.ey + nn * g.ny;
-  const fx = (x - d.xa) / RES - 0.5, fy = (d.yb - y) / RES - 0.5;
-  const j = Math.floor(fx), i = Math.floor(fy);
-  if (i < 0 || j < 0 || i >= d.n - 1 || j >= d.n - 1) return 0;
-  const a = fx - j, b = fy - i, k = i * d.n + j, h = d.h;
-  return h[k] * (1 - a) * (1 - b) + h[k + 1] * a * (1 - b) + h[k + d.n] * (1 - a) * b + h[k + d.n + 1] * a * b;
+// Made for each view by sampler(), at local metres east and north: hAt, height above the sea, and
+// coverAt, what the ground is: 0 snow, 1 rock, 2 up buildings (KIND), null where nobody has said.
+let hAt = () => 0, coverAt = () => null;
+function sampler({ x0, y0, ex, ey, nx, ny }, { h, n, xa, yb, near, cover }) {
+  const { x0: qx, y1: qy, nx: qw, ny: qh, res, h: qz, c: qc } = near || { x0: 0, y1: 0, nx: 0, ny: 0, res: 1 };
+  const bil = (z, w, fx, fy) => { const j = fx | 0, i = fy | 0, a = fx - j, b = fy - i, k = i * w + j; return (z[k] * (1 - a) + z[k + 1] * a) * (1 - b) + (z[k + w] * (1 - a) + z[k + w + 1] * a) * b; };
+  hAt = (e, nn) => {
+    const x = x0 + e * ex + nn * nx, y = y0 + e * ey + nn * ny, u = (x - qx) / res - 0.5, v = (qy - y) / res - 0.5;
+    if (u >= 0 && v >= 0 && u < qw - 1 && v < qh - 1) return bil(qz, qw, u, v);
+    const fx = (x - xa) / RES - 0.5, fy = (yb - y) / RES - 0.5;
+    return fx >= 0 && fy >= 0 && fx < n - 1 && fy < n - 1 ? bil(h, n, fx, fy) : 0;
+  };
+  const { x0: cx, y1: cy, nx: cw, c } = cover || {};
+  coverAt = !cover ? () => null : (e, nn) => {
+    const x = x0 + e * ex + nn * nx, y = y0 + e * ey + nn * ny, u = (x - qx) / res, v = (qy - y) / res;
+    if (u >= 0 && v >= 0 && u < qw && v < qh) return qc[(v | 0) * qw + (u | 0)];
+    const j = (x - cx) / RES, i = (cy - y) / RES;
+    return j >= 0 && i >= 0 && j < cw ? c[(i | 0) * cw + (j | 0)] ?? null : null;
+  };
 }
+const KIND = [[236, 240, 246], [132, 116, 98], [178, 44, 38], [70, 140, 62], [52, 88, 160], [205, 160, 60], [120, 72, 66]];
 
 const NS = 1400;
 const RS = Float32Array.from({ length: NS }, (_, i) => 30 * Math.pow(R / 30, i / (NS - 1)));
-const ang = (h, r) => Math.atan((h - st.eyeAbs - r * r / (2 * REFF)) / r) * 180 / Math.PI;
+// how steeply up you look at height h, r metres off; in degrees, and as a slope, which is quicker to compare
+const slope = (h, r) => (h - st.eyeAbs - r * r / (2 * REFF)) / r;
+const ang = (h, r) => Math.atan(slope(h, r)) * 180 / Math.PI;
 
 // front-to-back column march into an equirectangular strip
 function render() {
   const W = 360 * PPD, vpd = PPD * st.vex, H = Math.round((AMAX - AMIN) * vpd);
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
-  const cx = cv.getContext('2d'), im = cx.createImageData(W, H), px = im.data;
-  const row = (a) => (AMAX - a) * vpd;
+  const cx = cv.getContext('2d'), im = cx.createImageData(W, H), px = new Uint32Array(im.data.buffer);
+  const rgb = (R0, G0, B0) => (255 << 24 | B0 << 16 | G0 << 8 | R0) >>> 0;
   const sun = [0, 0.866, 0.5]; // from the north, 30 degrees up
+  const sky = Uint32Array.from({ length: H }, (_, yy) => { const t = (AMAX - (yy + 0.5) / vpd) / AMAX; return t < 0 ? rgb(125, 135, 150) : rgb(215 - 65 * t, 222 - 57 * t, 232 - 47 * t); });
+  const edge = Float64Array.from({ length: H + 1 }, (_, y) => Math.tan((AMAX - y / vpd) * Math.PI / 180)); // slope at the top of each row
   for (let c = 0; c < W; c++) {
     const az = (c + 0.5) / PPD * Math.PI / 180, se = Math.sin(az), co = Math.cos(az);
     let top = H; // lowest unpainted row + 1
     for (let s = 0; s < NS && top > 0; s++) {
-      const r = RS[s], e = r * se, n = r * co, h = hAt(e, n);
-      const y = Math.max(0, Math.floor(row(ang(h, r))));
-      if (y >= top) continue;
+      const r = RS[s], e = r * se, n = r * co, h = hAt(e, n), t = slope(h, r);
+      let y = top; while (y > 0 && t > edge[y]) y--;
+      if (y === top) continue;   // hidden
       let R0, G0, B0;
       if (h <= 0.3) { const f = Math.min(1, r / 3000); R0 = 40 + 70 * f; G0 = 48 + 72 * f; B0 = 60 + 75 * f; }
       else {
         const dd = 15, gx = (hAt(e + dd, n) - hAt(e - dd, n)) / (2 * dd), gy = (hAt(e, n + dd) - hAt(e, n - dd)) / (2 * dd);
         const nl = Math.hypot(gx, gy, 1), sh = Math.max(0, (-gy * sun[1] + sun[2]) / nl), sl = Math.hypot(gx, gy);
-        const rk = Math.min(1, Math.max(0, (sl - 0.35) / 0.4)), l = 0.55 + 0.45 * sh;
-        R0 = (236 * (1 - rk) + 120 * rk) * l; G0 = (240 * (1 - rk) + 108 * rk) * l; B0 = (246 * (1 - rk) + 98 * rk) * l;
+        const l = 0.55 + 0.45 * sh, kd = coverAt(e, n);
+        if (kd) { const c = KIND[kd]; R0 = c[0] * l; G0 = c[1] * l; B0 = c[2] * l; }
+        else {   // steep snow is taken for rock only where there is no rock map
+          const rk = kd === null ? Math.min(1, Math.max(0, (sl - 0.35) / 0.4)) : 0;
+          R0 = (236 * (1 - rk) + 120 * rk) * l; G0 = (240 * (1 - rk) + 108 * rk) * l; B0 = (246 * (1 - rk) + 98 * rk) * l;
+        }
       }
       const hz = Math.pow(Math.min(1, r / R), 0.7) * 0.6;
       R0 = R0 * (1 - hz) + 200 * hz; G0 = G0 * (1 - hz) + 208 * hz; B0 = B0 * (1 - hz) + 220 * hz;
-      for (let yy = y; yy < top; yy++) { const k = (yy * W + c) * 4; px[k] = R0; px[k + 1] = G0; px[k + 2] = B0; px[k + 3] = 255; }
+      for (let k = y * W + c, z = top * W, v = rgb(R0, G0, B0); k < z; k += W) px[k] = v;
       top = y;
     }
-    for (let yy = 0; yy < top; yy++) {
-      const a = AMAX - (yy + 0.5) / vpd, k = (yy * W + c) * 4;
-      if (a < 0) { px[k] = 125; px[k + 1] = 135; px[k + 2] = 150; }
-      else { const t = Math.min(1, a / AMAX); px[k] = 215 - 65 * t; px[k + 1] = 222 - 57 * t; px[k + 2] = 232 - 47 * t; }
-      px[k + 3] = 255;
-    }
+    for (let yy = 0, k = c; yy < top; yy++, k += W) px[k] = sky[yy];
   }
   cx.putImageData(im, 0, 0);
   const w = W / SLICES;
@@ -193,7 +219,7 @@ function hiddenGround() {
   const NA = 2880, N = 1000, seen = new Uint8Array(NA * NS), c = document.createElement('canvas'); c.width = c.height = N;
   for (let i = 0; i < NA; i++) {
     const az = i / NA * 2 * Math.PI, se = Math.sin(az), co = Math.cos(az);
-    for (let s = 0, m = -90; s < NS; s++) { const a = ang(hAt(RS[s] * se, RS[s] * co), RS[s]); if (a >= m) { m = a; seen[i * NS + s] = 1; } }
+    for (let s = 0, m = -Infinity; s < NS; s++) { const a = slope(hAt(RS[s] * se, RS[s] * co), RS[s]); if (a >= m) { m = a; seen[i * NS + s] = 1; } }
   }
   const cx = c.getContext('2d'), im = cx.createImageData(N, N), k = (NS - 1) / Math.log(R / 30);
   for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
@@ -208,7 +234,7 @@ function hiddenGround() {
 function visibility() {
   for (const f of st.feats) {
     const r = Math.max(f.d, 40), az = f.b * Math.PI / 180;
-    let h = 0; const w = f.up == null ? 30 : 0;   // a hill's top may be off its mark; a structure is where it is
+    let h = 0; const w = f.up == null ? 30 : 15;   // a hill's top may be off its mark
     for (let a = -w; a <= w; a += 15) for (let b = -w; b <= w; b += 15) h = Math.max(h, hAt(f.e + a, f.n + b));
     const e = ang(h + (f.up || 0), r);
     let m = -90;
@@ -221,7 +247,7 @@ function visibility() {
 // waypoint and the middle of the fuel tanks. up: rough height of the thing itself, m.
 const PLACES = [
   { place_name_mapping: 'Wharf', feature_type_name: 'Casey wharf', latitude: -66.2778, longitude: 110.53442, up: 0 },
-  { place_name_mapping: 'Lower fuel farm', feature_type_name: 'Casey fuel tanks', latitude: -66.27844, longitude: 110.535, up: 3 },
+  { place_name_mapping: 'Lower fuel farm', feature_type_name: 'Casey fuel tanks', latitude: -66.27844, longitude: 110.535, up: 0 },
 ];
 
 // gazetteer entries near a point: the copy kept here if it covers them, else the AAD GeoServer
@@ -291,13 +317,14 @@ let ctl = null;
 async function load(site) {
   ctl?.abort(); ctl = new AbortController(); const sg = ctl.signal;
   st.site = site; st.geo = frame(site.lat, site.lon); st.dem = null; st.sel = null; st.pt = null; $('moved').hidden = true;
+  if (st.cam) URL.revokeObjectURL(st.cam.url); st.cam = site.cam ?? null; $('fade').hidden = !st.cam; st.eye = site.eye ?? (+$('eye').value || 20);
   history.replaceState(null, '', site.ship ? location.pathname : `?lat=${site.lat.toFixed(5)}&lon=${site.lon.toFixed(5)}`);
   $('where').textContent = site.label; $('hdg').textContent = ''; $('info').textContent = 'Tap a name for its bearing, distance and height.'; $('back').hidden = !!site.ship;
   try {
     const [dem, fs] = await Promise.all([readDem(st.geo, sg), names(site.lat, site.lon, sg).catch((e) => { if (e.name === 'AbortError') throw e; return null; })]);
     if (sg.aborted) return;
     if (!dem) { say('No REMA elevation here: the point is outside REMA coverage.'); pano.innerHTML = ''; $('flat').hidden = true; return; }
-    st.dem = dem; st.feats = fs || []; setEye();
+    st.dem = dem; sampler(st.geo, dem); st.feats = fs || []; setEye();
     say('Drawing...'); await new Promise((r) => setTimeout(r, 20));
     visibility(); await redrawAll(); if (sg.aborted) return;
     const vis = st.feats.filter((f) => f.v).length;
@@ -308,7 +335,6 @@ async function load(site) {
 }
 
 // where to look first: at Casey if it is near, else over the stern
-const CASEY = { lat: -66.2821, lon: 110.5275 };
 function facing(site) {
   const [e, n] = toLocal(st.geo, ...toPS.forward([CASEY.lon, CASEY.lat])), d = Math.hypot(e, n);
   if (d < R && d > 300) return (Math.atan2(e, n) * 180 / Math.PI + 360) % 360;
@@ -335,6 +361,13 @@ function fillGaps() {
   }
 }
 
+// degrees above and below the horizon on show: 3 each way, or more to fill a window TALL px high
+const TALL = 560;
+function span() {
+  const s = Math.min(AMAX - AMIN, Math.max(6, Math.min(TALL, innerHeight * 0.62) / (ppd() * st.vex)));
+  const up = Math.min(AMAX, s / 2); return [up, up - s];
+}
+
 const RU = 56;             // the compass strip above the view, px
 // bow, starboard, stern and port on the compass
 function marks() {
@@ -348,21 +381,25 @@ function marks() {
 function draw() {
   if (!st.img) return;
   fillGaps();
-  const p = ppd(), W = Math.round(720 * p), x0 = -180, X = (b) => (b - x0) * p, vs = p * st.vex;
-  const yA = (a) => RU + (AMAX - a) * vs, IH = (AMAX - AMIN) * vs, H = RU + IH + 4;
-  let s = `<div style="position:relative;width:${W}px;height:${H}px">`;
+  const p = ppd(), W = Math.round(720 * p), x0 = -180, X = (b) => (b - x0) * p, vs = p * st.vex, [aT, aB] = span();
+  const yA = (a) => RU + (aT - a) * vs, IH = (aT - aB) * vs, H = RU + IH + 4;
+  let s = `<div style="position:relative;width:${W}px;height:${H}px"><div style="position:absolute;left:0;top:${RU}px;width:${W}px;height:${IH}px;overflow:hidden">`;
   for (let i = -SLICES; i < 2 * SLICES; i++) {
     const w = 360 / SLICES * p, x = X(i * 360 / SLICES); if (x + w <= 0 || x >= W) continue;
-    s += `<img src="${st.img[(i + SLICES) % SLICES]}" alt="" draggable="false" style="position:absolute;left:${x}px;top:${RU}px;width:${w}px;height:${IH}px">`;
+    s += `<img src="${st.img[(i + SLICES) % SLICES]}" alt="" draggable="false" style="position:absolute;left:${x}px;top:${(aT - AMAX) * vs}px;width:${w}px;height:${(AMAX - AMIN) * vs}px">`;
+  }
+  if (st.cam) for (const off of [-360, 0, 360]) {
+    const x = X(st.cam.b - ACROSS / 2 + off), w = ACROSS * p; if (x + w < 0 || x > W) continue;
+    s += `<img class="cam" src="${st.cam.url}" alt="" draggable="false" style="position:absolute;left:${x.toFixed(1)}px;top:${(aT - AMAX) * vs}px;width:${w}px;height:${(AMAX - AMIN) * vs}px;opacity:${st.cam.op};pointer-events:none">`;
   }
   st.photos.forEach((ph, i) => {
     const w = ph.fov * p, h = w * ph.ar * st.vex;
     for (const off of [-360, 0, 360]) {
       const x = X(ph.b - ph.fov / 2 + off); if (x + w < 0 || x > W) continue;
-      s += `<img src="${ph.url}" alt="" data-ph="${i}" style="position:absolute;left:${x.toFixed(1)}px;top:${(yA(ph.v) - h / 2).toFixed(1)}px;width:${w.toFixed(1)}px;height:${h.toFixed(1)}px;opacity:${ph.op};${i === st.cur ? 'outline:2px solid var(--red)' : ''}">`;
+      s += `<img src="${ph.url}" alt="" data-ph="${i}" style="position:absolute;left:${x.toFixed(1)}px;top:${(yA(ph.v) - RU - h / 2).toFixed(1)}px;width:${w.toFixed(1)}px;height:${h.toFixed(1)}px;opacity:${ph.op};${i === st.cur ? 'outline:2px solid var(--red)' : ''}">`;
     }
   });
-  s += `<svg xmlns="${S}" width="${W}" height="${H}" style="position:absolute;left:0;top:0">`;
+  s += `</div><svg xmlns="${S}" width="${W}" height="${H}" style="position:absolute;left:0;top:0">`;
   for (let b = -180; b <= 540; b += 5) {
     const x = X(b), bb = ((b % 360) + 360) % 360, c = { 0: 'N', 90: 'E', 180: 'S', 270: 'W' }[bb];
     s += `<line class="tick" x1="${x}" x2="${x}" y1="${RU - (b % 10 ? 5 : 10)}" y2="${RU}"/>`;
@@ -381,7 +418,7 @@ function draw() {
     s += `<text class="lab${on ? ' on' : ''}${f.v ? '' : ' hid'}" data-i="${i}" transform="translate(${(x + 3).toFixed(1)},${ty - 2}) rotate(-60)">${esc(f.name)}</text>`;
   }
   if (st.pt) for (const off of [-360, 0, 360]) {
-    const x = X(st.pt.b + off), y = yA(Math.max(AMIN, Math.min(AMAX, st.pt.a))); if (x < 0 || x > W) continue;
+    const x = X(st.pt.b + off), y = yA(Math.max(aB, Math.min(aT, st.pt.a))); if (x < 0 || x > W) continue;
     for (const [c, l] of [['#fff', 5], ['#c1121f', 2.5]]) s += `<path d="M${x - 9} ${y}h18M${x} ${y - 9}v18" stroke="${c}" stroke-width="${l}"${st.pt.v ? '' : ' stroke-dasharray="3 3"'}/>`;
   }
   s += '</svg></div>';
@@ -414,7 +451,7 @@ pano.addEventListener('click', (e) => {
   const t = e.target.closest('[data-i]'); if (t) return pick(+t.dataset.i);
   const ph = e.target.closest('[data-ph]'); if (ph && !mv) { st.cur = +ph.dataset.ph; phUI(); draw(); return; }
   if (mv || !st.dem || !pano.firstChild) return;
-  const q = pano.firstChild.getBoundingClientRect(), a = AMAX - (e.clientY - q.top - 56) / (ppd() * st.vex); if (a > AMAX || a < AMIN) return;
+  const q = pano.firstChild.getBoundingClientRect(), [aT, aB] = span(), a = aT - (e.clientY - q.top - 56) / (ppd() * st.vex); if (a > aT || a < aB) return;
   const g = groundAt((((e.clientX - q.left) / ppd() - 180) % 360 + 360) % 360, a); if (g) pickGround(...g, false);
 });
 
@@ -428,6 +465,7 @@ document.querySelectorAll('[data-v]').forEach((b) => b.onclick = async () => { c
 $('hid').onclick = () => { st.showHid = !st.showHid; $('hid').setAttribute('aria-pressed', st.showHid); draw(); syncMap(); };
 $('all').onclick = () => { st.allN = !st.allN; $('all').setAttribute('aria-pressed', st.allN); draw(); syncMap(); };
 $('shade').onclick = () => { const on = $('shade').getAttribute('aria-pressed') !== 'true'; $('shade').setAttribute('aria-pressed', on); flat?.shade(on); };
+$('sta').onclick = () => flat?.go(CASEY.lat, CASEY.lon, 420);
 $('mi').onclick = () => flat?.zoom(1 / 1.6); $('mo').onclick = () => flat?.zoom(1.6);
 $('brg').addEventListener('change', (e) => { const v = parseFloat(e.target.value); if (!isNaN(v)) look(v, true); });
 $('eye').addEventListener('change', async (e) => { const v = parseFloat(e.target.value); if (!isNaN(v) && v > 0 && v < 2000 && st.dem) { const c = centre(); st.eye = v; setEye(); visibility(); st.pt = null; $('info').textContent = 'Tap a name for its bearing, distance and height.'; await redrawAll(); look(c); flat?.update({ names: mapNames(), hidden: hiddenGround(), point: null }); } });
@@ -462,8 +500,9 @@ async function loadShip() {
 const CHECK = 60e3, FAR = 50;                  // ms, m
 let told = 0, asked = 0, fresh = null;         // told: how far off the last offer waved away was, m
 // newest record, and turn: degrees a minute over the last two or so, + to starboard
+const SHIP = 'set_code,datetime,latitude,longitude,platform_heading_true';
 async function shipNow() {
-  const rows = await track({ start: Date.now() - 10 * 60e3, every10: false, props: 'set_code,datetime,latitude,longitude,platform_heading_true' }).catch(() => []);
+  const rows = await track({ start: Date.now() - 10 * 60e3, every10: false, props: SHIP }).catch(() => []);
   const p = rows.at(-1) ?? await latest(); if (!p) return null;
   const a = rows.filter((x) => x.heading != null && p.t - x.t >= 2 * 60e3 && p.t - x.t <= 5 * 60e3).at(-1);
   p.turn = a && p.heading != null ? ((p.heading - a.heading + 540) % 360 - 180) / ((p.t - a.t) / 60e3) : 0;
@@ -495,6 +534,59 @@ $('upd').onclick = () => showShip(fresh, centre());
 $('later').onclick = () => { told = fresh.d; $('moved').hidden = true; };
 setInterval(checkShip, 10e3);                  // asks only once CHECK has passed
 document.addEventListener('visibilitychange', checkShip);
+
+// ---- the ship's own cameras ----
+// Public frames, about an hour behind the position. So the view goes back to where the ship was when
+// the picture was taken, and the picture is laid over it, straightened through its lens.
+// CAM comes from scripts/horizon_cameras.py, fitted to the skyline and shore in four frames from each
+// camera, 27 and 28 Dec 2026; run it again if a camera is moved. Degrees: off from the bow, tilt up, roll. along: metres
+// towards the bow from the reported position; eye: metres above the sea; f, k: a point t radians from
+// the middle of the picture is f (t + k t^3) pixels out, in a frame 3072 wide.
+const CAMS = 'https://data.aad.gov.au/voyagedata/api/webcams/';
+const CAM = {
+  fwd: { name: 'fore', off: 0.65, tilt: 6.07, roll: 0.69, f: 1821, k: -0.025, along: 25, eye: 25 },
+  aft: { name: 'aft', off: 180.39, tilt: -1.42, roll: -0.06, f: 1879, k: -0.169, along: -75, eye: 19 },
+};
+// the part of a frame that shows in the view, as a strip of true bearings and angles: across degrees wide
+const ACROSS = 92;
+async function straighten(blob, c) {
+  const im = await createImageBitmap(blob), w = im.width, h = im.height, cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const cx = cv.getContext('2d', { willReadFrequently: true }); cx.drawImage(im, 0, 0); const src = cx.getImageData(0, 0, w, h).data;
+  const W = ACROSS * PPD, V = 2 * PPD, H = (AMAX - AMIN) * V, D = Math.PI / 180, f = c.f * w / 3072; cv.width = W; cv.height = H;
+  const out = cx.createImageData(W, H), px = out.data, st = Math.sin(c.tilt * D), ct = Math.cos(c.tilt * D), sr = Math.sin(c.roll * D), cr = Math.cos(c.roll * D);
+  for (let j = 0, o = 0; j < H; j++) {
+    const el = (AMAX - (j + 0.5) / V) * D, se = Math.sin(el), ce = Math.cos(el);
+    for (let i = 0; i < W; i++, o += 4) {
+      const az = ((i + 0.5) / PPD - ACROSS / 2) * D, a = ce * Math.sin(az), b = ce * Math.cos(az), y = ct * se - st * b, z = ct * b + st * se;
+      const X = a * cr + y * sr, Y = y * cr - a * sr, q = Math.hypot(X, Y) || 1e-9, t = Math.atan2(q, z), R0 = f * (t + c.k * t * t * t) / q;
+      const u = w / 2 + R0 * X - 0.5, v = h / 2 - R0 * Y - 0.5, m = Math.floor(u), n = Math.floor(v); if (m < 0 || n < 0 || m >= w - 1 || n >= h - 1) continue;
+      const fu = u - m, fv = v - n, k = (n * w + m) * 4;
+      for (let e = 0; e < 3; e++) px[o + e] = (src[k + e] * (1 - fu) + src[k + 4 + e] * fu) * (1 - fv) + (src[k + w * 4 + e] * (1 - fu) + src[k + w * 4 + 4 + e] * fu) * fv;
+      px[o + 3] = 255;
+    }
+  }
+  cx.putImageData(out, 0, 0);
+  return new Promise((ok, no) => cv.toBlob((x) => (x ? ok(x) : no(new Error('the picture could not be drawn'))), 'image/webp', 0.9));
+}
+async function showCam(which) {
+  const c = CAM[which], bs = document.querySelectorAll('[data-cam]'); bs.forEach((b) => { b.disabled = true; });
+  try {
+    say(`Fetching the latest ${c.name} camera picture, about 0.5 MB...`);
+    const ok = (r) => { if (!r.ok) throw new Error(`the camera server said ${r.status}`); return r; };
+    const { timestamp: s } = await ok(await fetch(`${CAMS}${which}/latest?format=json`)).json(), t = s * 1000;
+    const [at, pic] = await Promise.all([track({ start: t - 5 * 60e3, end: t + 5 * 60e3, every10: false, props: SHIP }), fetch(`${CAMS}${which}/${s}`).then(ok).then((r) => r.blob()).then((b) => straighten(b, c))]);
+    const p = at.filter((x) => x.heading != null).sort((a, b) => Math.abs(a.t - t) - Math.abs(b.t - t))[0];
+    if (!p) throw new Error('no ship position for the time of the picture');
+    const min = Math.round((Date.now() - t) / 60e3), h = p.heading * Math.PI / 180, b = (p.heading + c.off) % 360;
+    const lat = p.lat + c.along * Math.cos(h) / 111320, lon = p.lon + c.along * Math.sin(h) / 111320 / Math.cos(p.lat * Math.PI / 180);
+    $('lat').value = lat.toFixed(5); $('lon').value = lon.toFixed(5);
+    await load({ lat, lon, heading: p.heading, face: b, eye: c.eye, cam: { url: URL.createObjectURL(pic), b, op: 1 },
+      label: `The ship's ${c.name} camera ${min < 100 ? `${min} minutes` : `${Math.round(min / 60)} hours`} ago, at ${clock(t)}. Nuyina was at ${Math.abs(p.lat).toFixed(4)}\u00b0S ${Math.abs(p.lon).toFixed(4)}\u00b0${p.lon < 0 ? 'W' : 'E'}, heading ${Math.round(p.heading) % 360}\u00b0.` });
+  } catch (e) { say('Could not show the camera picture: ' + e.message); }
+  bs.forEach((b) => { b.disabled = false; });
+}
+document.querySelectorAll('[data-cam]').forEach((b) => b.onclick = () => showCam(b.dataset.cam));
+$('fade').onclick = () => { const o = [1, 0.5, 0], c = st.cam; if (!c) return; c.op = o[(o.indexOf(c.op) + 1) % 3]; document.querySelectorAll('.cam').forEach((i) => { i.style.opacity = c.op; }); };
 
 // ---- photos (kept in this browser only) ----
 let mv = false, drag = null;

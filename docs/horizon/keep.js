@@ -1,7 +1,7 @@
 // Fetch once, then answer from the browser's Cache Storage: for the Casey tiles, which do not
 // change, so that a second visit over a ship's link costs nothing. Change the name when the
 // files behind it are rebuilt.
-const NAME = 'horizon-casey-1';
+const NAME = 'horizon-casey-3';
 export async function keep(url, signal) {
   let c = null;
   try { c = await globalThis.caches?.open(NAME); const hit = await c?.match(url); if (hit) return hit; } catch { c = null; }

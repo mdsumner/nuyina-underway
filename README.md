@@ -162,11 +162,17 @@ The landing page for everything Nuyina underway is
   While open on the ship's view it asks for the ship every minute: the heading
   marks follow it, and once it has moved 50 m an update of the view is offered.
   Near Casey it has a linked flat map and reads small copies kept in the
-  repository, about 1.3 MB for a first view: `scripts/casey_sheets.py` cuts the
+  repository, about 1.6 MB for a first view: `scripts/casey_sheets.py` cuts the
   AADC 1:50,000 sheets (GeoTIFFs from casey-ice) into tiles,
-  `scripts/casey_dem.py` packs REMA, and `scripts/casey_names.py` saves the
-  gazetteer names. After rebuilding any of them, change `NAME` in
-  `docs/horizon/keep.js` so browsers drop their old copies.
+  `scripts/casey_station.py` the station's own maps, `scripts/casey_names.py`
+  saves the gazetteer names, `scripts/casey_dem.py` packs REMA, and
+  `scripts/casey_near.py`, always run after it, adds the AADC elevation model
+  for the islands, mapped rock and the station buildings. After rebuilding any
+  of them, change `NAME` in `docs/horizon/keep.js` so browsers drop their old
+  copies.
+  The ship's public camera pictures can be laid over the view. How each camera
+  points, and its lens, is `CAM` in `docs/horizon/horizon.js`, fitted by
+  `scripts/horizon_cameras.py`: run it again if a camera is moved.
 
 Archived and folded: nuyina-proximal (now `docs/proximal/` in
 nuyina-underway), nuyina.envdata (now `envdata/` in nuyina.underway).

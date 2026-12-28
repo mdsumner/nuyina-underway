@@ -1,6 +1,7 @@
 // Flat map for the horizon view: the AADC 1:50,000 Windmill Islands sheets
 // (tiles made by scripts/casey_sheets.py), north up at Casey, with the
 // viewpoint, the slice of horizon on show, and the ground that is out of sight.
+// Zoomed in at Casey it goes on to the station maps (scripts/casey_station.py).
 import proj4 from 'proj4';
 import { keep } from './keep.js';
 
@@ -12,6 +13,7 @@ const DIR = new URL('./sheets/', import.meta.url).href;
 // onName(i) for a click on a named place
 export async function openMap(cv, opts) {
   const ix = await (await keep(DIR + 'index.json')).json(), empty = new Set(ix.empty), tiles = new Map();
+  const STA = new URL('./station/', import.meta.url).href, near = await keep(STA + 'index.json').then((r) => r.json()).catch(() => null), nearHas = new Set(near?.tiles);
   const cx = cv.getContext('2d');
   const view = { x: 0, y: 0, s: 8 };   // centre in map metres, metres per css px
   let sc = null, look = [0, 40], shade = true, raf = 0;
@@ -33,17 +35,17 @@ export async function openMap(cv, opts) {
     return [(f.d * x - f.c * y) / k, (f.a * y - f.b * x) / k];
   }
 
-  function tile(z, c, r) {
-    const id = `${z}/${c}_${r}`;
-    if (empty.has(id)) return null;
+  function tile(z, c, r, set = ix) {
+    const name = `${z}/${c}_${r}`, id = (set === near ? 's' : '') + name;
+    if (set === near ? !nearHas.has(name) : empty.has(name)) return null;
     if (!tiles.has(id)) {
       tiles.set(id, null);   // on its way; asked for again later if it fails
-      keep(`${DIR}${id}.webp`).then((r) => r.blob()).then(createImageBitmap).then((t) => { tiles.set(id, t); redraw(); })
+      keep(`${set === near ? STA : DIR}${name}.webp`).then((r) => r.blob()).then(createImageBitmap).then((t) => { tiles.set(id, t); redraw(); })
         .catch(() => setTimeout(() => { tiles.delete(id); redraw(); }, 5000));
     }
     return tiles.get(id);
   }
-  function sheets(z) {
+  function sheets(z, ix) {
     const [w, h] = size(), k = ix.res * 2 ** z, T = ix.size * k, px = T / view.s;
     const xl = view.x - w / 2 * view.s, yt = view.y + h / 2 * view.s;
     const nc = Math.ceil(ix.width / 2 ** z / ix.size), nr = Math.ceil(ix.height / 2 ** z / ix.size);
@@ -51,7 +53,7 @@ export async function openMap(cv, opts) {
       const y = (yt - ix.y0 + r * T) / view.s; if (y > h) break;
       for (let c = Math.max(0, Math.floor((xl - ix.x0) / T)); c < nc; c++) {
         const x = (ix.x0 + c * T - xl) / view.s; if (x > w) break;
-        const t = tile(z, c, r); if (t) cx.drawImage(t, x, y, px, px);
+        const t = tile(z, c, r, ix); if (t) cx.drawImage(t, x, y, px, px);
       }
     }
   }
@@ -65,10 +67,15 @@ export async function openMap(cv, opts) {
     cx.setTransform(q, 0, 0, q, 0, 0);
     cx.fillStyle = '#dcebf5'; cx.fillRect(0, 0, w, h);
     const z = Math.max(0, Math.min(ix.levels - 1, Math.floor(Math.log2(view.s / q / ix.res) + 0.3)));
-    if (z < ix.levels - 1) sheets(ix.levels - 1);   // coarse tiles until the fine ones arrive
-    sheets(z);
+    if (z < ix.levels - 1) sheets(ix.levels - 1, ix);   // coarse tiles until the fine ones arrive
+    sheets(z, ix);
+    if (near && view.s < 5) {
+      const f = Math.max(0, Math.min(near.levels - 1, Math.floor(Math.log2(view.s / q / near.res) + 0.3)));
+      for (let k = near.levels - 1; k >= f; k--) sheets(k, near);   // sharper levels cover less ground
+    }
 
-    if (shade && sc.hidden) {
+    const close = near && view.s < 1.5;   // reading the station map: nothing over it but the line of sight
+    if (shade && sc.hidden && !close) {
       const f = sc.f, [x, y] = scr(0, 0), m = 2 * sc.radius / sc.hidden.width / view.s, r = sc.radius / view.s;
       cx.save(); cx.transform(f.a, -f.b, -f.c, f.d, x, y); cx.imageSmoothingEnabled = true;
       cx.drawImage(sc.hidden, -r, -r, m * sc.hidden.width, m * sc.hidden.height); cx.restore();
@@ -77,7 +84,7 @@ export async function openMap(cv, opts) {
     const at = (b, d) => scr(d * Math.sin(b * Math.PI / 180), d * Math.cos(b * Math.PI / 180)), [vx, vy] = scr(0, 0);
     cx.beginPath(); cx.moveTo(vx, vy);
     for (let i = 0; i <= 24; i++) cx.lineTo(...at(look[0] - look[1] + 2 * look[1] * i / 24, sc.radius));
-    cx.closePath(); cx.fillStyle = 'rgba(193,18,31,.10)'; cx.fill(); cx.strokeStyle = 'rgba(193,18,31,.55)'; cx.lineWidth = 1; cx.stroke();
+    cx.closePath(); cx.fillStyle = 'rgba(193,18,31,.10)'; if (!close) cx.fill(); cx.strokeStyle = 'rgba(193,18,31,.55)'; cx.lineWidth = 1; cx.stroke();
     cx.beginPath(); cx.moveTo(vx, vy); cx.lineTo(...at(look[0], sc.radius)); cx.strokeStyle = '#c1121f'; cx.lineWidth = 2; cx.stroke();
 
     for (const p of sc.names) {
@@ -96,13 +103,13 @@ export async function openMap(cv, opts) {
     else { const [hx, hy] = at(sc.heading, 1000); cx.rotate(Math.atan2(hx - vx, vy - hy)); cx.moveTo(0, -13); cx.lineTo(6, -3); cx.lineTo(6, 11); cx.lineTo(-6, 11); cx.lineTo(-6, -3); cx.closePath(); }
     cx.fillStyle = '#c1121f'; cx.fill(); cx.strokeStyle = '#fff'; cx.lineWidth = 2; cx.stroke(); cx.restore();
 
-    const km = [0.1, 0.2, 0.5, 1, 2, 5, 10].find((v) => v * 1000 / view.s > 60) || 10, L = km * 1000 * Math.hypot(sc.f.a, sc.f.b) / view.s;
+    const km = [0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10].find((v) => v * 1000 / view.s > 60) || 10, L = km * 1000 * Math.hypot(sc.f.a, sc.f.b) / view.s;
     cx.fillStyle = 'rgba(255,255,255,.85)'; cx.fillRect(8, h - 32, L + 16, 24); cx.fillStyle = '#10131a'; cx.fillRect(16, h - 15, L, 3);
     cx.font = '12px Georgia,serif'; cx.fillText(km < 1 ? `${km * 1000} m` : `${km} km`, 16, h - 19);
   }
 
   const clamp = () => {
-    view.s = Math.max(1.5, Math.min(60, view.s));
+    view.s = Math.max(near ? 0.2 : 1.5, Math.min(60, view.s));
     view.x = Math.max(ix.x0, Math.min(ix.x0 + ix.width * ix.res, view.x)); view.y = Math.min(ix.y0, Math.max(ix.y0 - ix.height * ix.res, view.y));
   };
   function zoom(k, px, py) {
@@ -139,6 +146,8 @@ export async function openMap(cv, opts) {
     // s: {lat, lon, heading, radius, names, hidden}; recentres on the viewpoint
     scene(s) { sc = { ...s, f: frame(s.lat, s.lon), point: null }; view.x = sc.f.x0; view.y = sc.f.y0; view.s = 9000 / Math.max(300, Math.min(...size())); redraw(); },
     update(o) { if (sc) { Object.assign(sc, o); redraw(); } },
+    // centre on a place, w metres across the shorter side
+    go(lat, lon, w) { [view.x, view.y] = toMap.forward([lon, lat]); view.s = w / Math.max(300, Math.min(...size())); clamp(); redraw(); },
     look(b, half) { look = [b, half]; redraw(); },
     shade(on) { shade = on; redraw(); },
     toLonLat(e, n) { const f = sc.f; return toMap.inverse([f.x0 + f.a * e + f.c * n, f.y0 + f.b * e + f.d * n]); },
