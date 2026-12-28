@@ -38,7 +38,7 @@ const st = {
   vex: 1, zb: 2, eye: 20,
   sel: null, showHid: false, allN: false, fill: new Set(),
   photos: [], cur: -1,
-  cam: null,     // {url, b, op}: a straightened camera picture, centred on bearing b
+  cam: null,     // {cv, b, op}: a straightened camera picture, centred on bearing b
   nu: null,      // the ship, in views from elsewhere: a place like those in feats, and see seeShip()
 };
 const TAP = 'Tap a name for its bearing, distance and height.';
@@ -367,7 +367,7 @@ let ctl = null;
 async function load(site) {
   ctl?.abort(); ctl = new AbortController(); const sg = ctl.signal;
   st.site = site; st.geo = frame(site.lat, site.lon); st.dem = null; st.sel = null; st.pt = null; st.nu = null; $('moved').hidden = true;
-  if (st.cam) URL.revokeObjectURL(st.cam.url); st.cam = site.cam ?? null; $('fade').hidden = !st.cam; st.eye = site.eye ?? (+$('eye').value || 20);
+  st.cam = site.cam ?? null; $('fade').hidden = !st.cam; st.eye = site.eye ?? (+$('eye').value || 20);
   history.replaceState(null, '', site.ship ? location.pathname : `?lat=${site.lat.toFixed(5)}&lon=${site.lon.toFixed(5)}`);
   $('where').textContent = site.label; $('hdg').textContent = ''; $('info').textContent = TAP; $('back').hidden = !!site.ship;
   const known = site.ship || site.cam || Date.now() - asked > CHECK ? null : last, wait = site.ship || site.cam || known ? null : askShip();
@@ -448,7 +448,7 @@ function draw() {
   }
   if (st.cam) for (const off of [-360, 0, 360]) {
     const x = X(st.cam.b - ACROSS / 2 + off), w = ACROSS * p; if (x + w < 0 || x > W) continue;
-    s += `<img class="cam" src="${st.cam.url}" alt="" draggable="false" style="position:absolute;left:${x.toFixed(1)}px;top:${(aT - UPDOWN) * vs}px;width:${w}px;height:${2 * UPDOWN * vs}px;opacity:${st.cam.op};pointer-events:none">`;
+    s += `<canvas class="cam" width="${st.cam.cv.width}" height="${st.cam.cv.height}" style="position:absolute;left:${x.toFixed(1)}px;top:${(aT - UPDOWN) * vs}px;width:${w}px;height:${2 * UPDOWN * vs}px;opacity:${st.cam.op};pointer-events:none"></canvas>`;
   }
   st.photos.forEach((ph, i) => {
     const w = ph.fov * p, h = w * ph.ar * st.vex;
@@ -483,7 +483,8 @@ function draw() {
     for (const [c, l] of [['#fff', 5], ['#c1121f', 2.5]]) s += `<path d="M${x - 9} ${y}h18M${x} ${y - 9}v18" stroke="${c}" stroke-width="${l}"${st.pt.v ? '' : ' stroke-dasharray="3 3"'}/>`;
   }
   s += '</svg></div>';
-  const c = centre(); pano.innerHTML = s; look(c);
+  const c = centre(); pano.querySelectorAll('.cam').forEach((v) => { v.width = 0; });   // phones are slow to give the memory back
+  pano.innerHTML = s; look(c); pano.querySelectorAll('.cam').forEach((v) => v.getContext('2d').drawImage(st.cam.cv, 0, 0));
 }
 
 const raw = () => (pano.scrollLeft + pano.clientWidth / 2) / ppd() - 180;
@@ -548,12 +549,13 @@ document.querySelectorAll('[data-stn]').forEach((b) => b.onclick = () => { const
 function showShip(p, face) {
   told = 0; asked = Date.now();
   $('lat').value = p.lat.toFixed(5); $('lon').value = p.lon.toFixed(5);
-  load({ lat: p.lat, lon: p.lon, heading: p.heading, t: p.t, ship: true, face, label: `Last public Nuyina position: ${Math.abs(p.lat).toFixed(4)}\u00b0S ${Math.abs(p.lon).toFixed(4)}\u00b0${p.lon < 0 ? 'W' : 'E'}, at ${clock(p.t)}.` });
+  load({ lat: p.lat, lon: p.lon, heading: p.heading, t: p.t, rx: p.rx, ship: true, face, label: shipLabel(p) });
   setHeading(p);
 }
+const shipLabel = (p) => `${p.rx ? "Nuyina's own position" : 'Last public Nuyina position'}: ${Math.abs(p.lat).toFixed(4)}\u00b0S ${Math.abs(p.lon).toFixed(4)}\u00b0${p.lon < 0 ? 'W' : 'E'}, at ${clock(p.t)}.`;
 
 async function loadShip() {
-  say('Asking the AAD GeoServer for the last public Nuyina position...');
+  if (!near?.fix()) say('Asking the AAD GeoServer for the last public Nuyina position...');
   try {
     const p = await shipNow();
     if (p?.lat == null || p.lon == null) throw new Error('no position');
@@ -567,14 +569,21 @@ async function loadShip() {
 const CHECK = 60e3, FAR = 50;                  // ms, m
 let told = 0, asked = 0, fresh = null;         // told: how far off the last offer waved away was, m
 let last = null;                               // its newest record
-// newest record, and turn: degrees a minute over the last two or so, + to starboard
+// newest public record, and turn: degrees a minute over the last two or so, + to starboard
 const SHIP = 'set_code,datetime,latitude,longitude,platform_heading_true';
-async function shipNow() {
+async function shipPublic() {
   const rows = await track({ start: Date.now() - 10 * 60e3, every10: false, props: SHIP }).catch(() => []);
-  const p = rows.at(-1) ?? await latest(); if (!p) return null;
+  const p = rows.at(-1) ?? await latest(); if (!p) throw new Error('no position');
   const a = rows.filter((x) => x.heading != null && p.t - x.t >= 2 * 60e3 && p.t - x.t <= 5 * 60e3).at(-1);
   p.turn = a && p.heading != null ? ((p.heading - a.heading + 540) % 360 - 180) / ((p.t - a.t) / 60e3) : 0;
-  return last = p;
+  return p;
+}
+// that, or the one from nearer by (it has an rx) if there is one: at the start the public one is held up to 2.5 s for it
+async function shipNow() {
+  if (near?.fix()) return last = near.fix();
+  const own = nearing.then((n) => n?.first).then(() => near?.fix() ?? Promise.reject(new Error('none')));
+  const held = Promise.all([shipPublic(), Promise.race([own.catch(() => {}), new Promise((ok) => setTimeout(ok, 2500))])]).then(([p]) => p);
+  return last = await Promise.any([held, own]).catch((e) => { throw e.errors[0]; });
 }
 function askShip() { asked = Date.now(); return shipNow().catch(() => null); }
 // 28 Dec 2026, 13:02 local time (02:02 UTC), with the UTC date where that is another day
@@ -591,18 +600,19 @@ function setHeading(p) {
   onScroll(); flat?.update({ heading: p.heading });
 }
 async function checkShip() {
-  const s = st.site; if (!s || s.cam || document.hidden || Date.now() - asked < CHECK) return;
+  const s = st.site; if (!s || s.cam || document.hidden || Date.now() - asked < (!near?.fix() ? CHECK : s.ship ? 5e3 : 25e3)) return;
   if (!s.ship && last && Math.hypot(last.lat - s.lat, (last.lon - s.lon) * Math.cos(s.lat * Math.PI / 180)) > 0.5) return;   // more than 55 km off
   const p = await askShip(); if (p?.lat == null || p.lon == null || st.site !== s) return;
   if (!s.ship) { if (placeShip(p)) { draw(); syncMap(); } return; }
-  setHeading(p);
   const n = (p.lat - s.lat) * 111320, e = (p.lon - s.lon) * 111320 * Math.cos(s.lat * Math.PI / 180), d = Math.hypot(e, n);
+  if ((p.rx || s.rx) && d < FAR) { s.t = p.t; s.rx = p.rx; $('where').textContent = shipLabel(p); }
+  setHeading(p);
   fresh = { ...p, d }; $('moved').hidden = d < Math.max(FAR, 2 * told); if ($('moved').hidden) return;
   $('movedt').textContent = `The ship has moved ${d < 1000 ? `${Math.round(d / 10) * 10} m` : `${(d / 1000).toFixed(1)} km`} since this view was drawn.`;
 }
 $('upd').onclick = () => showShip(fresh, centre());
 $('later').onclick = () => { told = fresh.d; $('moved').hidden = true; };
-setInterval(checkShip, 10e3);                  // asks only once CHECK has passed
+setInterval(checkShip, 10e3);                  // asks only once CHECK has passed, or sooner of a source nearer by
 document.addEventListener('visibilitychange', checkShip);
 
 // ---- the ship's own cameras ----
@@ -623,41 +633,58 @@ const CAM = {
 const ACROSS = 92, UPDOWN = 14;
 // p: the ship's pitch and roll at the time, which tilt the two cameras opposite ways. In the bay the roll is mostly a
 // list of up to a degree, as cargo is moved.
-async function straighten(blob, c, p) {
-  const im = await createImageBitmap(blob), w = im.width, h = im.height, cv = document.createElement('canvas'); cv.width = w; cv.height = h;
-  const cx = cv.getContext('2d', { willReadFrequently: true }); cx.drawImage(im, 0, 0); const src = cx.getImageData(0, 0, w, h).data;
-  const W = ACROSS * PPD, V = 34, H = 2 * UPDOWN * V, D = Math.PI / 180, f = c.f * w / 3072; cv.width = W; cv.height = H;
+// Drawn in squares small enough to be flat, so the picture's pixels need not be read: some may be shown but not read.
+function straighten(im, c, p) {
+  const w = im.naturalWidth || im.width, h = im.naturalHeight || im.height, cv = document.createElement('canvas'), cx = cv.getContext('2d');
+  const V = 34, W = cv.width = ACROSS * PPD, H = cv.height = 2 * UPDOWN * V, N = 30, D = Math.PI / 180, f = c.f * w / 3072;
   const way = Math.cos(c.off * D), tilt = (c.tilt + way * (p.pitch || 0)) * D, roll = (c.roll - way * (p.roll || 0)) * D;
-  const out = cx.createImageData(W, H), px = out.data, st = Math.sin(tilt), ct = Math.cos(tilt), sr = Math.sin(roll), cr = Math.cos(roll);
-  for (let j = 0, o = 0; j < H; j++) {
-    const el = (UPDOWN - (j + 0.5) / V) * D, se = Math.sin(el), ce = Math.cos(el);
-    for (let i = 0; i < W; i++, o += 4) {
-      const az = ((i + 0.5) / PPD - ACROSS / 2) * D, a = ce * Math.sin(az), b = ce * Math.cos(az), y = ct * se - st * b, z = ct * b + st * se;
-      const X = a * cr + y * sr, Y = y * cr - a * sr, q = Math.hypot(X, Y) || 1e-9, t = Math.atan2(q, z), R0 = f * (t + c.k * t * t * t) / q;
-      const u = w / 2 + R0 * X - 0.5, v = h / 2 - R0 * Y - 0.5, m = Math.floor(u), n = Math.floor(v); if (m < 0 || n < 0 || m >= w - 1 || n >= h - 1) continue;
-      const fu = u - m, fv = v - n, k = (n * w + m) * 4;
-      for (let e = 0; e < 3; e++) px[o + e] = (src[k + e] * (1 - fu) + src[k + 4 + e] * fu) * (1 - fv) + (src[k + w * 4 + e] * (1 - fu) + src[k + w * 4 + 4 + e] * fu) * fv;
-      px[o + 3] = 255;
-    }
+  const st = Math.sin(tilt), ct = Math.cos(tilt), sr = Math.sin(roll), cr = Math.cos(roll);
+  const from = (i, j) => {   // where a point of the strip is in the picture
+    const el = (UPDOWN - j / V) * D, az = (i / PPD - ACROSS / 2) * D, a = Math.cos(el) * Math.sin(az), b = Math.cos(el) * Math.cos(az), y = ct * Math.sin(el) - st * b, z = ct * b + st * Math.sin(el);
+    const X = a * cr + y * sr, Y = y * cr - a * sr, q = Math.hypot(X, Y) || 1e-9, t = Math.atan2(q, z), R0 = f * (t + c.k * t * t * t) / q; return [w / 2 + R0 * X, h / 2 - R0 * Y];
+  };
+  for (let j = 0; j < H; j += N) for (let i = 0; i < W; i += N) {
+    const n = Math.min(N, W - i), m = Math.min(N, H - j), q = [from(i, j), from(i + n, j), from(i, j + m), from(i + n, j + m)], us = q.map((v) => v[0]), vs = q.map((v) => v[1]);
+    const u0 = Math.max(0, Math.floor(Math.min(...us)) - 2), v0 = Math.max(0, Math.floor(Math.min(...vs)) - 2);
+    const du = Math.min(w, Math.ceil(Math.max(...us)) + 2) - u0, dv = Math.min(h, Math.ceil(Math.max(...vs)) + 2) - v0; if (du <= 0 || dv <= 0) continue;
+    // the flat map that best fits the four corners, turned round to go from picture to strip
+    const A = (us[1] + us[3] - us[0] - us[2]) / 2 / n, B = (us[2] + us[3] - us[0] - us[1]) / 2 / m, C = (vs[1] + vs[3] - vs[0] - vs[2]) / 2 / n, E = (vs[2] + vs[3] - vs[0] - vs[1]) / 2 / m, det = A * E - B * C;
+    const uc = (us[0] + us[1] + us[2] + us[3]) / 4, vc = (vs[0] + vs[1] + vs[2] + vs[3]) / 4;
+    cx.save(); cx.beginPath(); cx.rect(i, j, n, m); cx.clip();
+    cx.setTransform(E / det, -C / det, -B / det, A / det, i + n / 2 - (E * uc - B * vc) / det, j + m / 2 - (A * vc - C * uc) / det);
+    cx.drawImage(im, u0, v0, du, dv, u0, v0, du, dv); cx.restore();
   }
-  cx.putImageData(out, 0, 0);
-  return new Promise((ok, no) => cv.toBlob((x) => (x ? ok(x) : no(new Error('the picture could not be drawn'))), 'image/webp', 0.9));
+  return cv;
+}
+// the ship's record nearest to time t: the public ones, looking back so many minutes, or one from nearer by if that is
+// within ten minutes. Pitch and roll are only in the public ones, so those are waited for, but not for long
+async function shipAt(t, back) {
+  const gap = (x) => Math.abs(x.t - t), f = near?.fix(t), own = f?.heading != null && gap(f) < 600e3 ? f : null, close = own && gap(own) < 90e3;
+  const ask = track({ start: t - (close ? 5 : back) * 60e3, end: t + 5 * 60e3, every10: false, props: `${SHIP},platform_pitch_fore_up,platform_roll_starboard_down` });
+  const rows = await (close ? Promise.race([ask, new Promise((ok) => setTimeout(ok, 5e3, []))]) : ask).catch((e) => { if (own) return []; throw e; });
+  const p = rows.filter((x) => x.heading != null).sort((a, b) => gap(a) - gap(b))[0];
+  if (own && !(p && gap(p) <= gap(own))) return { ...p, ...own };
+  if (!p) throw new Error('no ship position for the time of the picture');
+  return p;
 }
 async function showCam(which) {
   const c = CAM[which], bs = document.querySelectorAll('[data-cam]'); bs.forEach((b) => { b.disabled = true; });
   try {
-    say(`Fetching the latest ${c.name} camera picture, about 0.5 MB...`);
-    const ok = (r) => { if (!r.ok) throw new Error(`the camera server said ${r.status}`); return r; };
-    const { timestamp: s } = await ok(await fetch(`${CAMS}${which}/latest?format=json`)).json(), t = s * 1000;
-    const [at, blob] = await Promise.all([track({ start: t - 5 * 60e3, end: t + 5 * 60e3, every10: false, props: `${SHIP},platform_pitch_fore_up,platform_roll_starboard_down` }), fetch(`${CAMS}${which}/${s}`).then(ok).then((r) => r.blob())]);
-    const p = at.filter((x) => x.heading != null).sort((a, b) => Math.abs(a.t - t) - Math.abs(b.t - t))[0];
-    if (!p) throw new Error('no ship position for the time of the picture');
-    const pic = await straighten(blob, c, p);
-    const min = Math.round((Date.now() - t) / 60e3), h = p.heading * Math.PI / 180, b = (p.heading + c.off) % 360;
+    if (near) say(`Fetching the ${c.name} camera picture...`);
+    const n = await near?.picture(which, () => say('If your browser asks whether this page may reach the local network, allow it.')); let im = n?.im, t = n?.t ?? Date.now(), p;
+    if (n) p = await shipAt(t, 30);
+    else {
+      say(`Fetching the latest ${c.name} camera picture, about 0.5 MB...`);
+      const ok = (r) => { if (!r.ok) throw new Error(`the camera server said ${r.status}`); return r; };
+      const { timestamp: s } = await ok(await fetch(`${CAMS}${which}/latest?format=json`)).json(); t = s * 1000;
+      [p, im] = await Promise.all([shipAt(t, 5), fetch(`${CAMS}${which}/${s}`).then(ok).then((r) => r.blob()).then((b) => createImageBitmap(b))]);
+    }
+    const cv = straighten(im, c, p); if (im.close) im.close(); else im.removeAttribute('src');
+    const min = (Date.now() - t) / 60e3, ago = min < 1.5 ? 'just now' : min < 100 ? `${Math.round(min)} minutes ago` : `${Math.round(min / 60)} hours ago`, h = p.heading * Math.PI / 180, b = (p.heading + c.off) % 360;
     const lat = p.lat + c.along * Math.cos(h) / 111320, lon = p.lon + c.along * Math.sin(h) / 111320 / Math.cos(p.lat * Math.PI / 180);
     $('lat').value = lat.toFixed(5); $('lon').value = lon.toFixed(5);
-    await load({ lat, lon, heading: p.heading, face: b, eye: c.eye, cam: { url: URL.createObjectURL(pic), b, op: 1 },
-      label: `The ship's ${c.name} camera ${min < 100 ? `${min} minutes` : `${Math.round(min / 60)} hours`} ago, at ${clock(t)}. Nuyina was at ${Math.abs(p.lat).toFixed(4)}\u00b0S ${Math.abs(p.lon).toFixed(4)}\u00b0${p.lon < 0 ? 'W' : 'E'}, heading ${Math.round(p.heading) % 360}\u00b0.` });
+    await load({ lat, lon, heading: p.heading, face: b, eye: c.eye, cam: { cv, b, op: 1 },
+      label: `The ship's ${c.name} camera${n && !n.t ? ', time not given' : ` ${ago}, at ${clock(t)}`}. Nuyina was at ${Math.abs(p.lat).toFixed(4)}\u00b0S ${Math.abs(p.lon).toFixed(4)}\u00b0${p.lon < 0 ? 'W' : 'E'}, heading ${Math.round(p.heading) % 360}\u00b0${Math.abs(p.t - t) > 90e3 ? `, by its record of ${clock(p.t, false)}` : ''}.` });
   } catch (e) { say('Could not show the camera picture: ' + e.message); }
   bs.forEach((b) => { b.disabled = false; });
 }
@@ -707,6 +734,16 @@ $('pf').addEventListener('change', async (e) => {
 })();
 
 new ResizeObserver(() => onScroll()).observe(pano);
+
+// pictures and positions from nearer by, for a browser that has been given them: see near.js
+let near = null, nearing = null;
+function nearer() {
+  const h = location.hash.slice(1); if (h) history.replaceState(null, '', location.pathname + location.search);
+  let kept = false; try { kept = localStorage.getItem('horizon-near') != null; } catch { /* storage refused */ }
+  near?.close(); near = null;
+  nearing = h || kept ? import('./near.js').then((m) => near = m.open(h, () => { near = null; nearing = Promise.resolve(null); })).catch(() => null) : Promise.resolve(null);
+}
+nearer(); addEventListener('hashchange', nearer);
 
 // start: ?lat=&lon= if given, else the last public ship position
 const qp = new URLSearchParams(location.search);
