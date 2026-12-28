@@ -68,6 +68,7 @@ function toPoint(o) {
   const p = {
     t: Date.parse(o.datetime + (o.datetime.endsWith('Z') ? '' : 'Z')),
     lat: num(o.latitude), lon: num(o.longitude), heading: num(o.platform_heading_true),
+    pitch: num(o.platform_pitch_fore_up), roll: num(o.platform_roll_starboard_down),   // degrees; null unless asked for
     code: o.set_code, v: {},
   };
   const sal = num(o.sbe45_salinity);

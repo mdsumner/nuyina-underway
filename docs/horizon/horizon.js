@@ -4,11 +4,12 @@
 // elsewhere from the PGC mosaic COGs on S3 and the AAD GeoServer WFS. The default
 // viewpoint is one WFS call for the last public Nuyina position. While that view is
 // open the ship is asked for again every CHECK ms: its heading marks follow it round, and
-// a button offers the view from the new position.
+// a button offers the view from the new position. From anywhere else the ship is drawn in the view.
 import proj4 from 'proj4';
 import { latest, track } from '../map/js/underway.js';
 import { openMap } from './map.js';
 import { keep } from './keep.js';
+import { faces, MAST, MID } from './nuyina.js';
 
 const REMA = 'https://pgc-opendata-dems.s3.us-west-2.amazonaws.com/rema/mosaics/v2.0/10m/';
 const WFS = 'https://data.aad.gov.au/geoserver/ows';
@@ -20,7 +21,8 @@ const RES = 20;            // DEM cell size used, m (10 m COG, first overview)
 const REFF = 6371000 * 7 / 6;
 const PPD = 30;            // rendered px per degree, horizontal
 const SLICES = 4;          // one 10800 px wide image is too big for some graphics hardware
-const AMAX = 5, AMIN = -6; // rendered vertical range, degrees
+const TALL = 560;          // height of the window on the view, px, where the screen has room
+const half = () => TALL / 40 / st.vex;   // degrees drawn above and below the horizon: enough to fill it at 1x zoom
 
 const $ = (i) => document.getElementById(i);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -33,15 +35,20 @@ const st = {
   feats: [],
   img: null,     // blob URLs of the render, SLICES of them from north round
   pt: null,      // {e, n, b, d, h, v, a}: ground picked on the map or in the view
-  vex: 2, zb: innerWidth < 600 ? 1 : 2, eye: 20,
+  vex: 1, zb: 2, eye: 20,
   sel: null, showHid: false, allN: false, fill: new Set(),
   photos: [], cur: -1,
   cam: null,     // {url, b, op}: a straightened camera picture, centred on bearing b
+  nu: null,      // the ship, in views from elsewhere: a place like those in feats, and see seeShip()
 };
+const TAP = 'Tap a name for its bearing, distance and height.';
 const CASEY = { lat: -66.2821, lon: 110.5275 };
 const ppd = () => st.zb * 20;
-// eye height above sea: the input, or 2 m above the ground if the point is on land
-function setEye() { st.ground = hAt(0, 0); st.eyeAbs = Math.max(st.eye, st.ground + 2); }
+// eye height above sea: the input, but standing on the ground at a chosen point on land, unless a height was typed
+function setEye() {
+  st.ground = hAt(0, 0); const stand = st.ground > 0.5 && !st.site.ship && !st.site.cam && $('eye').value === $('eye').defaultValue;
+  st.eyeAbs = Math.max(stand ? 0 : st.eye, st.ground + 2);
+}
 
 function say(t) { $('status').textContent = t; }
 
@@ -165,25 +172,26 @@ function sampler({ x0, y0, ex, ey, nx, ny }, { h, n, xa, yb, near, cover }) {
 }
 const KIND = [[236, 240, 246], [132, 116, 98], [178, 44, 38], [70, 140, 62], [52, 88, 160], [205, 160, 60], [120, 72, 66]];
 
-const NS = 1400;
-const RS = Float32Array.from({ length: NS }, (_, i) => 30 * Math.pow(R / 30, i / (NS - 1)));
+const NS = 1700, R1 = 8;   // steps out from the eye, and the first, m
+const RS = Float32Array.from({ length: NS }, (_, i) => R1 * Math.pow(R / R1, i / (NS - 1)));
 // how steeply up you look at height h, r metres off; in degrees, and as a slope, which is quicker to compare
 const slope = (h, r) => (h - st.eyeAbs - r * r / (2 * REFF)) / r;
 const ang = (h, r) => Math.atan(slope(h, r)) * 180 / Math.PI;
 
 // front-to-back column march into an equirectangular strip
 function render() {
-  const W = 360 * PPD, vpd = PPD * st.vex, H = Math.round((AMAX - AMIN) * vpd);
+  const W = 360 * PPD, vpd = PPD * st.vex, top0 = half(), H = Math.round(2 * top0 * vpd);
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const cx = cv.getContext('2d'), im = cx.createImageData(W, H), px = new Uint32Array(im.data.buffer);
   const rgb = (R0, G0, B0) => (255 << 24 | B0 << 16 | G0 << 8 | R0) >>> 0;
   const sun = [0, 0.866, 0.5]; // from the north, 30 degrees up
-  const sky = Uint32Array.from({ length: H }, (_, yy) => { const t = (AMAX - (yy + 0.5) / vpd) / AMAX; return t < 0 ? rgb(125, 135, 150) : rgb(215 - 65 * t, 222 - 57 * t, 232 - 47 * t); });
-  const edge = Float64Array.from({ length: H + 1 }, (_, y) => Math.tan((AMAX - y / vpd) * Math.PI / 180)); // slope at the top of each row
+  const sky = Uint32Array.from({ length: H }, (_, yy) => { const t = 1 - (yy + 0.5) / vpd / top0; return t < 0 ? rgb(125, 135, 150) : rgb(215 - 65 * t, 222 - 57 * t, 232 - 47 * t); });
+  const edge = Float64Array.from({ length: H + 1 }, (_, y) => Math.tan((top0 - y / vpd) * Math.PI / 180)); // slope at the top of each row
+  const s0 = RS.findIndex((r) => r > Math.min(70, 0.8 * (st.eyeAbs - st.ground) / Math.tan(top0 * Math.PI / 180)));   // nearer than that is under the picture
   for (let c = 0; c < W; c++) {
     const az = (c + 0.5) / PPD * Math.PI / 180, se = Math.sin(az), co = Math.cos(az);
     let top = H; // lowest unpainted row + 1
-    for (let s = 0; s < NS && top > 0; s++) {
+    for (let s = s0; s < NS && top > 0; s++) {
       const r = RS[s], e = r * se, n = r * co, h = hAt(e, n), t = slope(h, r);
       let y = top; while (y > 0 && t > edge[y]) y--;
       if (y === top) continue;   // hidden
@@ -221,11 +229,11 @@ function hiddenGround() {
     const az = i / NA * 2 * Math.PI, se = Math.sin(az), co = Math.cos(az);
     for (let s = 0, m = -Infinity; s < NS; s++) { const a = slope(hAt(RS[s] * se, RS[s] * co), RS[s]); if (a >= m) { m = a; seen[i * NS + s] = 1; } }
   }
-  const cx = c.getContext('2d'), im = cx.createImageData(N, N), k = (NS - 1) / Math.log(R / 30);
+  const cx = c.getContext('2d'), im = cx.createImageData(N, N), k = (NS - 1) / Math.log(R / R1);
   for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
     const e = (x + 0.5 - N / 2) * 2 * R / N, n = (N / 2 - y - 0.5) * 2 * R / N, d = Math.hypot(e, n); if (d < 60 || d > R) continue;
     const i = Math.round((Math.atan2(e, n) / (2 * Math.PI) + 1) * NA) % NA, o = (y * N + x) * 4;
-    if (!seen[i * NS + Math.round(k * Math.log(d / 30))]) { im.data[o] = 30; im.data[o + 1] = 34; im.data[o + 2] = 60; im.data[o + 3] = 105; }
+    if (!seen[i * NS + Math.round(k * Math.log(d / R1))]) { im.data[o] = 30; im.data[o + 1] = 34; im.data[o + 2] = 60; im.data[o + 3] = 105; }
   }
   cx.putImageData(im, 0, 0); return c;
 }
@@ -233,6 +241,7 @@ function hiddenGround() {
 // screen angle and visibility of each named place
 function visibility() {
   for (const f of st.feats) {
+    if (f === st.nu) { seeShip(); continue; }
     const r = Math.max(f.d, 40), az = f.b * Math.PI / 180;
     let h = 0; const w = f.up == null ? 30 : 15;   // a hill's top may be off its mark
     for (let a = -w; a <= w; a += 15) for (let b = -w; b <= w; b += 15) h = Math.max(h, hAt(f.e + a, f.n + b));
@@ -241,6 +250,43 @@ function visibility() {
     for (let s = 0; s < NS && RS[s] < r - 60; s++) m = Math.max(m, ang(hAt(RS[s] * Math.sin(az), RS[s] * Math.cos(az)), RS[s]));
     f.h = Math.round(h); f.v = e >= m - 0.02; f.a_ = f.v ? e : m;
   }
+}
+
+// ---- the ship, in views from anywhere else ----
+// Drawn to size where it last reported and on its heading, behind any land on this side of it.
+function placeShip(p) {
+  const s = st.site; if (s.ship || s.cam || !st.dem || p?.lat == null || p.lon == null) return false;
+  const [e, n] = toLocal(st.geo, ...toPS.forward([p.lon, p.lat])), d = Math.hypot(e, n), b = (Math.atan2(e, n) * 180 / Math.PI + 360) % 360, old = st.nu;
+  const still = old && Math.hypot(e - old.e, n - old.n) < 5 && Math.abs((p.heading - old.hd + 540) % 360 - 180) < 1;   // or just riding there
+  if (d > R || d < 100) { st.feats = st.feats.filter((f) => f !== old); if (old && st.sel === old) { st.sel = null; $('info').textContent = TAP; } st.nu = null; }
+  else if (still) old.at = p.t;
+  else {
+    const h = p.heading * Math.PI / 180, m = p.heading == null ? 0 : MID - MAST.a;   // its name goes over the mast
+    st.nu = Object.assign(old ?? { name: 'Nuyina', t: 'Ship', up: MAST.z }, { e, n, d, b, hd: p.heading, at: p.t }); if (!old) st.feats.push(st.nu);
+    st.nu.lb = (Math.atan2(e + m * Math.sin(h), n + m * Math.cos(h)) * 180 / Math.PI + 360) % 360; seeShip();
+  }
+  $('hdg').textContent = d < 100 ? ` You are on Nuyina, as of ${clock(p.t, false)}.` : ` Nuyina is ${d < 9950 ? (d / 1000).toFixed(1) : Math.round(d / 1000).toLocaleString()} km away, ${!st.nu ? 'out of view' : `bearing ${Math.round(b) % 360}\u00b0 true${!st.nu.v ? ' but hidden from here' : st.nu.part ? ' and partly behind land' : ''}`}, as of ${clock(p.t, false)}.`;
+  if (st.nu && st.sel === st.nu) about(st.nu);
+  return !still;
+}
+function seeShip() {
+  const f = st.nu, hull = f.faces = f.hd == null ? [] : faces(f.e, f.n, f.hd, ang), bs = hull.length ? hull.flatMap((q) => q.p.map((v) => v[0])) : [f.b], at = new Map();
+  for (let c = Math.floor(Math.min(...bs) * PPD) - 1; c <= Math.max(...bs) * PPD + 1; c++) {   // the land in front, by columns of the drawing
+    const az = (c + 0.5) / PPD * Math.PI / 180, se = Math.sin(az), co = Math.cos(az); let m = -1e9;
+    for (let s = 0; s < NS && RS[s] < f.d - 100; s++) m = Math.max(m, slope(hAt(RS[s] * se, RS[s] * co), RS[s]));
+    at.set(c, Math.atan(m) * 180 / Math.PI);
+  }
+  const land = (b) => at.get(Math.floor(b * PPD)) ?? -90, top = ang(f.up, f.d), over = hull.flatMap((q) => q.p.map(([b, a]) => a > land(b)));
+  f.shore = [...at].map(([c, a]) => [(c + 0.5) / PPD, a]); f.h = 0;
+  f.v = hull.length ? over.some(Boolean) : top > f.shore[0][1]; f.part = f.v && over.filter((v) => !v).length > over.length * 0.15;
+  f.a_ = f.v ? top : Math.max(...f.shore.map((v) => v[1]));
+}
+function drawShip(X, yA, floor) {
+  const f = st.nu; if (!f?.v || !f.faces.length) return '';
+  const hz = Math.pow(f.d / R, 0.7) * 0.6, pt = ([b, a]) => `${X(b).toFixed(1)} ${yA(a).toFixed(1)}`, q = f.shore, i = st.feats.indexOf(f);
+  const body = f.faces.map(({ p, c }) => { const k = `rgb(${c.map((v, j) => Math.round(v * (1 - hz) + [200, 208, 220][j] * hz))})`; return `<path d="M${p.map(pt).join('L')}Z" fill="${k}" stroke="${k}" stroke-width=".6"/>`; }).join('');
+  const over = `M${X(q[0][0])} ${RU}L${q.map(([b, a]) => `${X(b).toFixed(1)} ${Math.max(RU, Math.min(floor, yA(a))).toFixed(1)}`).join('L')}L${X(q.at(-1)[0])} ${RU}Z`;
+  return `<clipPath id="over"><path d="${over}"/></clipPath>` + [-360, 0, 360].map((o) => `<g transform="translate(${o * ppd()})" data-i="${i}" class="nu"><g clip-path="url(#over)">${body}</g></g>`).join('');
 }
 
 // Not in the gazetteer. Read off AADC map 16324 (Casey station limits, October 2025): the wharf
@@ -286,7 +332,7 @@ async function names(lat, lon, signal) {
 let flat = null;
 const mapReady = openMap($('map'), { onPoint: (e, n) => pickGround(e, n, true), onName: (i) => pick(i) })
   .then((m) => { flat = m; }).catch((e) => { $('mapnote').textContent = 'The flat map did not load: ' + e.message; });
-const mapNames = () => st.feats.map((f) => ({ e: f.e, n: f.n, v: f.v, on: f === st.sel, show: f.v ? showLab(f) : st.showHid && major(f) }));
+const mapNames = () => st.feats.map((f) => ({ e: f.e, n: f.n, v: f.v, on: f === st.sel, show: f === st.nu || (f.v ? showLab(f) : st.showHid && major(f)), ship: f === st.nu, heading: f.hd }));
 async function drawMap() {
   await mapReady;
   const s = st.site, on = !!flat && flat.has(s.lat, s.lon); $('flat').hidden = !on; if (!on) return;
@@ -301,10 +347,14 @@ function pickGround(e, n, turn) {
   for (let s = 0; s < NS && RS[s] < d - 30; s++) m = Math.max(m, ang(hAt(RS[s] * Math.sin(az), RS[s] * Math.cos(az)), RS[s]));
   const far = d > R, v = !far && a >= m - 0.02;
   st.sel = null; st.pt = { e, n, b, d, h, v, a: v ? a : Math.max(a, m) };
-  const ll = flat?.toLonLat(e, n);
-  $('info').innerHTML = `<b>${far ? 'Beyond the view' : h > 0.3 ? `Ground ${Math.round(h)} m above the sea` : 'Sea or sea ice'}</b> <span class="sub">${far ? '' : v ? 'in sight' : 'hidden from here'}</span><br>Bearing ${Math.round(b) % 360}&deg; true, ${(d / 1000).toFixed(2)} km away.${ll ? ` <button id="stand">Look from here instead</button>` : ''}`;
-  if (ll) $('stand').onclick = () => { $('lat').value = ll[1].toFixed(5); $('lon').value = ll[0].toFixed(5); $('go').click(); scrollTo({ top: 0, behavior: 'smooth' }); };
+  $('info').innerHTML = `<b>${far ? 'Beyond the view' : h > 0.3 ? `Ground ${Math.round(h)} m above the sea` : 'Sea or sea ice'}</b> <span class="sub">${far ? '' : v ? 'in sight' : 'hidden from here'}</span><br>Bearing ${Math.round(b) % 360}&deg; true, ${(d / 1000).toFixed(2)} km away.`; offerStand(e, n);
   draw(); syncMap(); if (turn) look(b, true);
+}
+// a button in the info box to look from that spot
+function offerStand(e, n) {
+  const ll = flat?.toLonLat(e, n); if (!ll) return;
+  $('info').insertAdjacentHTML('beforeend', ' <button id="stand">Look from here instead</button>');
+  $('stand').onclick = () => { $('lat').value = ll[1].toFixed(5); $('lon').value = ll[0].toFixed(5); $('go').click(); scrollTo({ top: 0, behavior: 'smooth' }); };
 }
 // nearest ground drawn at a bearing and angle, or null for sky
 function groundAt(b, a) {
@@ -316,26 +366,36 @@ function groundAt(b, a) {
 let ctl = null;
 async function load(site) {
   ctl?.abort(); ctl = new AbortController(); const sg = ctl.signal;
-  st.site = site; st.geo = frame(site.lat, site.lon); st.dem = null; st.sel = null; st.pt = null; $('moved').hidden = true;
+  st.site = site; st.geo = frame(site.lat, site.lon); st.dem = null; st.sel = null; st.pt = null; st.nu = null; $('moved').hidden = true;
   if (st.cam) URL.revokeObjectURL(st.cam.url); st.cam = site.cam ?? null; $('fade').hidden = !st.cam; st.eye = site.eye ?? (+$('eye').value || 20);
   history.replaceState(null, '', site.ship ? location.pathname : `?lat=${site.lat.toFixed(5)}&lon=${site.lon.toFixed(5)}`);
-  $('where').textContent = site.label; $('hdg').textContent = ''; $('info').textContent = 'Tap a name for its bearing, distance and height.'; $('back').hidden = !!site.ship;
+  $('where').textContent = site.label; $('hdg').textContent = ''; $('info').textContent = TAP; $('back').hidden = !!site.ship;
+  const known = site.ship || site.cam || Date.now() - asked > CHECK ? null : last, wait = site.ship || site.cam || known ? null : askShip();
   try {
     const [dem, fs] = await Promise.all([readDem(st.geo, sg), names(site.lat, site.lon, sg).catch((e) => { if (e.name === 'AbortError') throw e; return null; })]);
     if (sg.aborted) return;
     if (!dem) { say('No REMA elevation here: the point is outside REMA coverage.'); pano.innerHTML = ''; $('flat').hidden = true; return; }
-    st.dem = dem; sampler(st.geo, dem); st.feats = fs || []; setEye();
+    st.dem = dem; sampler(st.geo, dem); st.feats = fs || []; st.unnamed = !fs; setEye();
     say('Drawing...'); await new Promise((r) => setTimeout(r, 20));
-    visibility(); await redrawAll(); if (sg.aborted) return;
-    const vis = st.feats.filter((f) => f.v).length;
-    say(`${fs ? `${vis} of ${fs.length} named places within ${R / 1000} km are in sight.` : 'The place names did not load.'} Eye ${Math.round(st.eyeAbs)} m above the sea${st.ground > 0.5 ? ` (ground here ${Math.round(st.ground)} m)` : ''}; sea level taken as ${dem.sea.toFixed(1)} m on the REMA ellipsoid.`);
-    look(site.face ?? facing(site));
+    visibility(); placeShip(known);
+    await redrawAll(); if (sg.aborted) return;
+    tell();
+    const b = site.face ?? facing(site); look(b);
     await drawMap(); onScroll();
+    const p = await wait; if (sg.aborted || !placeShip(p)) return;   // the ship comes in when its position does: turn to it unless you have looked elsewhere
+    const c = centre(); draw(); syncMap(); if (site.face == null && st.nu?.v && Math.abs((c - b + 540) % 360 - 180) < 1) look(st.nu.b, true);
   } catch (e) { if (e.name !== 'AbortError') { say('Could not load: ' + e.message); pano.innerHTML = ''; $('flat').hidden = true; } }
 }
 
-// where to look first: at Casey if it is near, else over the stern
+// the line under the view
+function tell() {
+  const p = st.feats.filter((f) => f !== st.nu);
+  say(`${st.unnamed ? 'The place names did not load.' : `${p.filter((f) => f.v).length} of ${p.length} named places within ${R / 1000} km are in sight.`} Eye ${Math.round(st.eyeAbs)} m above the sea${st.ground > 0.5 ? ` (ground here ${Math.round(st.ground)} m)` : ''}; sea level taken as ${st.dem.sea.toFixed(1)} m on the REMA ellipsoid.`);
+}
+
+// where to look first: at the ship if it is in sight, else at Casey if it is near, else over the stern
 function facing(site) {
+  if (st.nu?.v) return st.nu.b;
   const [e, n] = toLocal(st.geo, ...toPS.forward([CASEY.lon, CASEY.lat])), d = Math.hypot(e, n);
   if (d < R && d > 300) return (Math.atan2(e, n) * 180 / Math.PI + 360) % 360;
   return site.heading == null ? 0 : (site.heading + 180) % 360;
@@ -361,11 +421,9 @@ function fillGaps() {
   }
 }
 
-// degrees above and below the horizon on show: 3 each way, or more to fill a window TALL px high
-const TALL = 560;
+// degrees above and below the horizon on show: 3 each way, or more to fill the window
 function span() {
-  const s = Math.min(AMAX - AMIN, Math.max(6, Math.min(TALL, innerHeight * 0.62) / (ppd() * st.vex)));
-  const up = Math.min(AMAX, s / 2); return [up, up - s];
+  const a = Math.min(half(), Math.max(3, Math.min(TALL, innerHeight * 0.62) / 2 / (ppd() * st.vex))); return [a, -a];
 }
 
 const RU = 56;             // the compass strip above the view, px
@@ -386,11 +444,11 @@ function draw() {
   let s = `<div style="position:relative;width:${W}px;height:${H}px"><div style="position:absolute;left:0;top:${RU}px;width:${W}px;height:${IH}px;overflow:hidden">`;
   for (let i = -SLICES; i < 2 * SLICES; i++) {
     const w = 360 / SLICES * p, x = X(i * 360 / SLICES); if (x + w <= 0 || x >= W) continue;
-    s += `<img src="${st.img[(i + SLICES) % SLICES]}" alt="" draggable="false" style="position:absolute;left:${x}px;top:${(aT - AMAX) * vs}px;width:${w}px;height:${(AMAX - AMIN) * vs}px">`;
+    s += `<img src="${st.img[(i + SLICES) % SLICES]}" alt="" draggable="false" style="position:absolute;left:${x}px;top:${(aT - half()) * vs}px;width:${w}px;height:${2 * half() * vs}px">`;
   }
   if (st.cam) for (const off of [-360, 0, 360]) {
     const x = X(st.cam.b - ACROSS / 2 + off), w = ACROSS * p; if (x + w < 0 || x > W) continue;
-    s += `<img class="cam" src="${st.cam.url}" alt="" draggable="false" style="position:absolute;left:${x.toFixed(1)}px;top:${(aT - AMAX) * vs}px;width:${w}px;height:${(AMAX - AMIN) * vs}px;opacity:${st.cam.op};pointer-events:none">`;
+    s += `<img class="cam" src="${st.cam.url}" alt="" draggable="false" style="position:absolute;left:${x.toFixed(1)}px;top:${(aT - UPDOWN) * vs}px;width:${w}px;height:${2 * UPDOWN * vs}px;opacity:${st.cam.op};pointer-events:none">`;
   }
   st.photos.forEach((ph, i) => {
     const w = ph.fov * p, h = w * ph.ar * st.vex;
@@ -406,14 +464,17 @@ function draw() {
     if (c) s += `<text class="card" x="${x}" y="${RU - 24}" text-anchor="middle">${c}</text>`;
     else if (!(b % 10) && (p >= 40 || !(b % 30))) s += `<text class="tt" x="${x}" y="${RU - 14}" text-anchor="middle">${bb}</text>`;
   }
-  s += `<g id="marks">${marks()}</g>`;
+  s += `<g id="marks">${marks()}</g>${drawShip(X, yA, RU + IH)}`;
   const fs = st.feats.filter((f) => f === st.sel || (f.v ? showLab(f) : st.showHid && major(f)))
-    .sort((a, b) => (b === st.sel) - (a === st.sel) || b.v - a.v || (b.up != null) - (a.up != null) || a.d - b.d), used = [];
+    .sort((a, b) => (b === st.sel) - (a === st.sel) || (b === st.nu) - (a === st.nu) || b.v - a.v || (b.up != null) - (a.up != null) || a.d - b.d), used = [];
   for (const f of fs) for (const off of [-360, 0, 360]) {
-    const x = X(f.b + off); if (x < 0 || x > W) continue;
-    const y = yA(f.a_), on = f === st.sel;
-    if (!on && used.some((u) => Math.abs(u - x) < 15)) continue; used.push(x);
-    const ty = Math.max(RU + 70, y - 24), i = st.feats.indexOf(f), col = on ? 'var(--red)' : f.v ? '#10131a' : '#777';
+    const x = X((f.lb ?? f.b) + off); if (x < 0 || x > W) continue;
+    const y = Math.max(RU, yA(f.a_)), on = f === st.sel;
+    if (!on && used.some(([u]) => Math.abs(u - x) < 15)) continue;
+    let ty = Math.max(RU + 70, y - 24); const len = 7 * f.name.length;   // names lean at 60 degrees: lift this one clear of those it would run into
+    while (ty > RU + 70 && used.some(([u, v, l]) => { const s = (u - x) * 0.5 - (v - ty) * 0.866; return Math.abs((u - x) * 0.866 + (v - ty) * 0.5) < 14 && s < len && s > -l; })) ty -= 6;
+    used.push([x, ty, len]);
+    const i = st.feats.indexOf(f), col = on ? 'var(--red)' : f.v ? '#10131a' : '#777';
     s += `<line x1="${x}" x2="${x}" y1="${ty}" y2="${y}" stroke="${col}" stroke-width="${on ? 2 : 1}"/><circle cx="${x}" cy="${y}" r="${on ? 4 : 2.5}" fill="${col}" data-i="${i}"/>`;
     s += `<text class="lab${on ? ' on' : ''}${f.v ? '' : ' hid'}" data-i="${i}" transform="translate(${(x + 3).toFixed(1)},${ty - 2}) rotate(-60)">${esc(f.name)}</text>`;
   }
@@ -444,8 +505,11 @@ pano.addEventListener('scroll', onScroll, { passive: true });
 
 function pick(i) { const f = st.feats[i]; st.sel = f; st.pt = null; about(f); draw(); syncMap(); look(f.b, true); }
 function about(f) {
+  if (f === st.nu) {
+    $('info').innerHTML = `<b>Nuyina</b> <span class="sub">icebreaker, 160 m long${f.v ? (f.part ? ', partly behind land' : ', in sight') : ', hidden from here'}</span><br>Bearing ${Math.round(f.b) % 360}&deg; true, ${(f.d / 1000).toFixed(2)} km away${f.hd == null ? '' : `, heading ${Math.round(f.hd) % 360}&deg;`}, at ${clock(f.at)}.`; return;
+  }
   const hd = st.site.heading, off = hd == null ? null : Math.round((f.b - hd + 540) % 360 - 180);
-  $('info').innerHTML = `<b>${esc(f.name)}</b> <span class="sub">${esc(f.t)}, ${f.h} m${f.v ? '' : ', hidden from here'}</span><br>Bearing ${Math.round(f.b)}&deg; true${off == null ? '' : ` (${Math.abs(off)}&deg; ${off < 0 ? 'to port' : 'to starboard'} of the bow)`}, ${(f.d / 1000).toFixed(2)} km away.${f.nar ? '<br><span class="sub">' + esc(f.nar) + '</span>' : ''}`;
+  $('info').innerHTML = `<b>${esc(f.name)}</b> <span class="sub">${esc(f.t)}, ${f.h} m${f.v ? '' : ', hidden from here'}</span><br>Bearing ${Math.round(f.b)}&deg; true${off == null ? '' : ` (${Math.abs(off)}&deg; ${off < 0 ? 'to port' : 'to starboard'} of the bow)`}, ${(f.d / 1000).toFixed(2)} km away.${f.nar ? '<br><span class="sub">' + esc(f.nar) + '</span>' : ''}`; offerStand(f.e, f.n);
 }
 pano.addEventListener('click', (e) => {
   const t = e.target.closest('[data-i]'); if (t) return pick(+t.dataset.i);
@@ -460,7 +524,6 @@ const press = (sel, el) => document.querySelectorAll(sel).forEach((x) => x.setAt
 document.querySelectorAll('[data-r]').forEach((b) => b.onclick = () => look((st.site?.heading ?? 0) + +b.dataset.r, true));
 document.querySelectorAll('[data-b]').forEach((b) => b.onclick = () => look(+b.dataset.b, true));
 document.querySelectorAll('[data-z]').forEach((b) => b.onclick = () => { const c = centre(); st.zb = +b.dataset.z; press('[data-z]', b); draw(); look(c); syncMap(); });
-press('[data-z]', document.querySelector(`[data-z="${st.zb}"]`));   // phones start at 1x
 document.querySelectorAll('[data-v]').forEach((b) => b.onclick = async () => { const c = centre(); st.vex = +b.dataset.v; press('[data-v]', b); await redrawAll(); look(c); });
 $('hid').onclick = () => { st.showHid = !st.showHid; $('hid').setAttribute('aria-pressed', st.showHid); draw(); syncMap(); };
 $('all').onclick = () => { st.allN = !st.allN; $('all').setAttribute('aria-pressed', st.allN); draw(); syncMap(); };
@@ -468,12 +531,16 @@ $('shade').onclick = () => { const on = $('shade').getAttribute('aria-pressed') 
 $('sta').onclick = () => flat?.go(CASEY.lat, CASEY.lon, 420);
 $('mi').onclick = () => flat?.zoom(1 / 1.6); $('mo').onclick = () => flat?.zoom(1.6);
 $('brg').addEventListener('change', (e) => { const v = parseFloat(e.target.value); if (!isNaN(v)) look(v, true); });
-$('eye').addEventListener('change', async (e) => { const v = parseFloat(e.target.value); if (!isNaN(v) && v > 0 && v < 2000 && st.dem) { const c = centre(); st.eye = v; setEye(); visibility(); st.pt = null; $('info').textContent = 'Tap a name for its bearing, distance and height.'; await redrawAll(); look(c); flat?.update({ names: mapNames(), hidden: hiddenGround(), point: null }); } });
+$('eye').addEventListener('change', async (e) => {
+  const v = parseFloat(e.target.value); if (!(v > 0 && v < 2000) || !st.dem) return;
+  const c = centre(); st.eye = v; setEye(); visibility(); placeShip(last); st.pt = null; if (st.sel) about(st.sel); else $('info').textContent = TAP;
+  await redrawAll(); tell(); look(c); flat?.update({ names: mapNames(), hidden: hiddenGround(), point: null });
+});
 $('ship').onclick = $('back').onclick = () => loadShip();
 $('go').onclick = () => {
   const lat = parseFloat($('lat').value), lon = parseFloat($('lon').value);
   if (isNaN(lat) || isNaN(lon) || lat > -50 || lat < -90) { say('Give a latitude south of 50S (negative) and a longitude.'); return; }
-  load({ lat, lon, heading: null, label: `${Math.abs(lat).toFixed(4)}\u00b0S ${lon.toFixed(4)}\u00b0${lon < 0 ? 'W' : 'E'}, chosen viewpoint` });
+  load({ lat, lon, heading: null, label: `${Math.abs(lat).toFixed(4)}\u00b0S ${lon.toFixed(4)}\u00b0${lon < 0 ? 'W' : 'E'}, chosen viewpoint.` });
 };
 document.querySelectorAll('[data-stn]').forEach((b) => b.onclick = () => { const [lat, lon] = b.dataset.stn.split(',').map(Number); $('lat').value = lat; $('lon').value = lon; $('go').click(); });
 
@@ -499,6 +566,7 @@ async function loadShip() {
 // is only offered.
 const CHECK = 60e3, FAR = 50;                  // ms, m
 let told = 0, asked = 0, fresh = null;         // told: how far off the last offer waved away was, m
+let last = null;                               // its newest record
 // newest record, and turn: degrees a minute over the last two or so, + to starboard
 const SHIP = 'set_code,datetime,latitude,longitude,platform_heading_true';
 async function shipNow() {
@@ -506,8 +574,9 @@ async function shipNow() {
   const p = rows.at(-1) ?? await latest(); if (!p) return null;
   const a = rows.filter((x) => x.heading != null && p.t - x.t >= 2 * 60e3 && p.t - x.t <= 5 * 60e3).at(-1);
   p.turn = a && p.heading != null ? ((p.heading - a.heading + 540) % 360 - 180) / ((p.t - a.t) / 60e3) : 0;
-  return p;
+  return last = p;
 }
+function askShip() { asked = Date.now(); return shipNow().catch(() => null); }
 // 28 Dec 2026, 13:02 local time (02:02 UTC), with the UTC date where that is another day
 function clock(t, date = true) {
   const f = (o, timeZone) => new Date(t).toLocaleString([], { ...o, timeZone });
@@ -522,9 +591,10 @@ function setHeading(p) {
   onScroll(); flat?.update({ heading: p.heading });
 }
 async function checkShip() {
-  const s = st.site; if (!s?.ship || document.hidden || Date.now() - asked < CHECK) return;
-  asked = Date.now();
-  const p = await shipNow().catch(() => null); if (p?.lat == null || p.lon == null || st.site !== s) return;
+  const s = st.site; if (!s || s.cam || document.hidden || Date.now() - asked < CHECK) return;
+  if (!s.ship && last && Math.hypot(last.lat - s.lat, (last.lon - s.lon) * Math.cos(s.lat * Math.PI / 180)) > 0.5) return;   // more than 55 km off
+  const p = await askShip(); if (p?.lat == null || p.lon == null || st.site !== s) return;
+  if (!s.ship) { if (placeShip(p)) { draw(); syncMap(); } return; }
   setHeading(p);
   const n = (p.lat - s.lat) * 111320, e = (p.lon - s.lon) * 111320 * Math.cos(s.lat * Math.PI / 180), d = Math.hypot(e, n);
   fresh = { ...p, d }; $('moved').hidden = d < Math.max(FAR, 2 * told); if ($('moved').hidden) return;
@@ -538,24 +608,29 @@ document.addEventListener('visibilitychange', checkShip);
 // ---- the ship's own cameras ----
 // Public frames, about an hour behind the position. So the view goes back to where the ship was when
 // the picture was taken, and the picture is laid over it, straightened through its lens.
-// CAM comes from scripts/horizon_cameras.py, fitted to the skyline and shore in four frames from each
-// camera, 27 and 28 Dec 2026; run it again if a camera is moved. Degrees: off from the bow, tilt up, roll. along: metres
+// CAM comes from scripts/horizon_cameras.py, fitted to the skyline and shore in five frames from each
+// camera, 27 and 28 Dec 2026; run it again if a camera is moved. Degrees, with the ship level: off from the bow, tilt up,
+// roll. along: metres
 // towards the bow from the reported position; eye: metres above the sea; f, k: a point t radians from
 // the middle of the picture is f (t + k t^3) pixels out, in a frame 3072 wide.
 const CAMS = 'https://data.aad.gov.au/voyagedata/api/webcams/';
 const CAM = {
-  fwd: { name: 'fore', off: 0.65, tilt: 6.07, roll: 0.69, f: 1821, k: -0.025, along: 25, eye: 25 },
-  aft: { name: 'aft', off: 180.39, tilt: -1.42, roll: -0.06, f: 1879, k: -0.169, along: -75, eye: 19 },
+  fwd: { name: 'fore', off: 0.57, tilt: 6.03, roll: 0.99, f: 1816, k: -0.008, along: 25, eye: 25 },
+  aft: { name: 'aft', off: 180.22, tilt: -1.33, roll: -0.18, f: 1965, k: -0.208, along: -40, eye: 20 },
 };
-// the part of a frame that shows in the view, as a strip of true bearings and angles: across degrees wide
-const ACROSS = 92;
-async function straighten(blob, c) {
+// the part of a frame that shows in the view, as a strip of true bearings and angles: degrees across, and
+// above and below the horizon
+const ACROSS = 92, UPDOWN = 14;
+// p: the ship's pitch and roll at the time, which tilt the two cameras opposite ways. In the bay the roll is mostly a
+// list of up to a degree, as cargo is moved.
+async function straighten(blob, c, p) {
   const im = await createImageBitmap(blob), w = im.width, h = im.height, cv = document.createElement('canvas'); cv.width = w; cv.height = h;
   const cx = cv.getContext('2d', { willReadFrequently: true }); cx.drawImage(im, 0, 0); const src = cx.getImageData(0, 0, w, h).data;
-  const W = ACROSS * PPD, V = 2 * PPD, H = (AMAX - AMIN) * V, D = Math.PI / 180, f = c.f * w / 3072; cv.width = W; cv.height = H;
-  const out = cx.createImageData(W, H), px = out.data, st = Math.sin(c.tilt * D), ct = Math.cos(c.tilt * D), sr = Math.sin(c.roll * D), cr = Math.cos(c.roll * D);
+  const W = ACROSS * PPD, V = 34, H = 2 * UPDOWN * V, D = Math.PI / 180, f = c.f * w / 3072; cv.width = W; cv.height = H;
+  const way = Math.cos(c.off * D), tilt = (c.tilt + way * (p.pitch || 0)) * D, roll = (c.roll - way * (p.roll || 0)) * D;
+  const out = cx.createImageData(W, H), px = out.data, st = Math.sin(tilt), ct = Math.cos(tilt), sr = Math.sin(roll), cr = Math.cos(roll);
   for (let j = 0, o = 0; j < H; j++) {
-    const el = (AMAX - (j + 0.5) / V) * D, se = Math.sin(el), ce = Math.cos(el);
+    const el = (UPDOWN - (j + 0.5) / V) * D, se = Math.sin(el), ce = Math.cos(el);
     for (let i = 0; i < W; i++, o += 4) {
       const az = ((i + 0.5) / PPD - ACROSS / 2) * D, a = ce * Math.sin(az), b = ce * Math.cos(az), y = ct * se - st * b, z = ct * b + st * se;
       const X = a * cr + y * sr, Y = y * cr - a * sr, q = Math.hypot(X, Y) || 1e-9, t = Math.atan2(q, z), R0 = f * (t + c.k * t * t * t) / q;
@@ -574,9 +649,10 @@ async function showCam(which) {
     say(`Fetching the latest ${c.name} camera picture, about 0.5 MB...`);
     const ok = (r) => { if (!r.ok) throw new Error(`the camera server said ${r.status}`); return r; };
     const { timestamp: s } = await ok(await fetch(`${CAMS}${which}/latest?format=json`)).json(), t = s * 1000;
-    const [at, pic] = await Promise.all([track({ start: t - 5 * 60e3, end: t + 5 * 60e3, every10: false, props: SHIP }), fetch(`${CAMS}${which}/${s}`).then(ok).then((r) => r.blob()).then((b) => straighten(b, c))]);
+    const [at, blob] = await Promise.all([track({ start: t - 5 * 60e3, end: t + 5 * 60e3, every10: false, props: `${SHIP},platform_pitch_fore_up,platform_roll_starboard_down` }), fetch(`${CAMS}${which}/${s}`).then(ok).then((r) => r.blob())]);
     const p = at.filter((x) => x.heading != null).sort((a, b) => Math.abs(a.t - t) - Math.abs(b.t - t))[0];
     if (!p) throw new Error('no ship position for the time of the picture');
+    const pic = await straighten(blob, c, p);
     const min = Math.round((Date.now() - t) / 60e3), h = p.heading * Math.PI / 180, b = (p.heading + c.off) % 360;
     const lat = p.lat + c.along * Math.cos(h) / 111320, lon = p.lon + c.along * Math.sin(h) / 111320 / Math.cos(p.lat * Math.PI / 180);
     $('lat').value = lat.toFixed(5); $('lon').value = lon.toFixed(5);

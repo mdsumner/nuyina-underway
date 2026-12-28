@@ -4,6 +4,7 @@
 // Zoomed in at Casey it goes on to the station maps (scripts/casey_station.py).
 import proj4 from 'proj4';
 import { keep } from './keep.js';
+import { LENGTH, BEAM } from './nuyina.js';
 
 const P = '+proj=stere +lat_0=-90 +lat_ts=-71 +lon_0=110.53 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs';
 const toMap = proj4('EPSG:4326', P);
@@ -87,8 +88,16 @@ export async function openMap(cv, opts) {
     cx.closePath(); cx.fillStyle = 'rgba(193,18,31,.10)'; if (!close) cx.fill(); cx.strokeStyle = 'rgba(193,18,31,.55)'; cx.lineWidth = 1; cx.stroke();
     cx.beginPath(); cx.moveTo(vx, vy); cx.lineTo(...at(look[0], sc.radius)); cx.strokeStyle = '#c1121f'; cx.lineWidth = 2; cx.stroke();
 
+    // a ship pointing along its heading, at its real size once that shows
+    const ship = (e, n, heading, fill, edge) => {
+      const [x, y] = scr(e, n), h = heading * Math.PI / 180, [u, v] = scr(e + 1000 * Math.sin(h), n + 1000 * Math.cos(h)), k = Math.hypot(sc.f.a, sc.f.b) / view.s;
+      const l = Math.max(12, LENGTH * k / 2), b = Math.max(6, BEAM * k / 2), t = l > 20 ? l * 0.7 : l * 0.2;
+      cx.save(); cx.translate(x, y); cx.rotate(Math.atan2(u - x, y - v)); cx.beginPath(); cx.moveTo(0, -l); cx.quadraticCurveTo(b, -(l + t) / 2, b, -t); cx.lineTo(b, l); cx.lineTo(-b, l); cx.lineTo(-b, -t); cx.quadraticCurveTo(-b, -(l + t) / 2, 0, -l); cx.closePath();
+      cx.fillStyle = fill; cx.fill(); cx.strokeStyle = edge; cx.lineWidth = 2; cx.stroke(); cx.restore();
+    };
     for (const p of sc.names) {
       if (!p.show && !p.on) continue;
+      if (p.ship && p.heading != null) { ship(p.e, p.n, p.heading, p.v ? '#c1121f' : '#fff', p.on ? '#10131a' : p.v ? '#fff' : '#c1121f'); continue; }
       const [x, y] = scr(p.e, p.n);
       cx.beginPath(); cx.arc(x, y, p.on ? 7 : 4, 0, 7); cx.fillStyle = p.on ? '#c1121f' : p.v ? '#0b4f8a' : '#fff'; cx.fill();
       cx.strokeStyle = p.v || p.on ? '#fff' : '#555'; cx.lineWidth = 1.5; cx.stroke();
@@ -98,10 +107,8 @@ export async function openMap(cv, opts) {
       for (const [c, l] of [['#fff', 5], ['#c1121f', 2.5]]) { cx.beginPath(); cx.moveTo(x - 9, y); cx.lineTo(x + 9, y); cx.moveTo(x, y - 9); cx.lineTo(x, y + 9); cx.strokeStyle = c; cx.lineWidth = l; cx.stroke(); }
     }
     // viewpoint: a ship pointing along its heading, or a dot
-    cx.save(); cx.translate(vx, vy); cx.beginPath();
-    if (sc.heading == null) cx.arc(0, 0, 7, 0, 7);
-    else { const [hx, hy] = at(sc.heading, 1000); cx.rotate(Math.atan2(hx - vx, vy - hy)); cx.moveTo(0, -13); cx.lineTo(6, -3); cx.lineTo(6, 11); cx.lineTo(-6, 11); cx.lineTo(-6, -3); cx.closePath(); }
-    cx.fillStyle = '#c1121f'; cx.fill(); cx.strokeStyle = '#fff'; cx.lineWidth = 2; cx.stroke(); cx.restore();
+    if (sc.heading != null) ship(0, 0, sc.heading, '#c1121f', '#fff');
+    else { cx.beginPath(); cx.arc(vx, vy, 7, 0, 7); cx.fillStyle = '#c1121f'; cx.fill(); cx.strokeStyle = '#fff'; cx.lineWidth = 2; cx.stroke(); }
 
     const km = [0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10].find((v) => v * 1000 / view.s > 60) || 10, L = km * 1000 * Math.hypot(sc.f.a, sc.f.b) / view.s;
     cx.fillStyle = 'rgba(255,255,255,.85)'; cx.fillRect(8, h - 32, L + 16, 24); cx.fillStyle = '#10131a'; cx.fillRect(16, h - 15, L, 3);
