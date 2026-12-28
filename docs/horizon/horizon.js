@@ -3,9 +3,10 @@
 // small copies kept here (dem/, names.json), so the page works over a ship's link;
 // elsewhere from the PGC mosaic COGs on S3 and the AAD GeoServer WFS. The default
 // viewpoint is one WFS call for the last public Nuyina position. While that view is
-// open the position is asked for again every CHECK ms, and a button offers the new one.
+// open the ship is asked for again every CHECK ms: its heading marks follow it round, and
+// a button offers the view from the new position.
 import proj4 from 'proj4';
-import { latest } from '../map/js/underway.js';
+import { latest, track } from '../map/js/underway.js';
 import { openMap } from './map.js';
 import { keep } from './keep.js';
 
@@ -291,7 +292,7 @@ async function load(site) {
   ctl?.abort(); ctl = new AbortController(); const sg = ctl.signal;
   st.site = site; st.geo = frame(site.lat, site.lon); st.dem = null; st.sel = null; st.pt = null; $('moved').hidden = true;
   history.replaceState(null, '', site.ship ? location.pathname : `?lat=${site.lat.toFixed(5)}&lon=${site.lon.toFixed(5)}`);
-  $('where').textContent = site.label; $('back').hidden = !!site.ship;
+  $('where').textContent = site.label; $('hdg').textContent = ''; $('info').textContent = 'Tap a name for its bearing, distance and height.'; $('back').hidden = !!site.ship;
   try {
     const [dem, fs] = await Promise.all([readDem(st.geo, sg), names(site.lat, site.lon, sg).catch((e) => { if (e.name === 'AbortError') throw e; return null; })]);
     if (sg.aborted) return;
@@ -301,9 +302,17 @@ async function load(site) {
     visibility(); await redrawAll(); if (sg.aborted) return;
     const vis = st.feats.filter((f) => f.v).length;
     say(`${fs ? `${vis} of ${fs.length} named places within ${R / 1000} km are in sight.` : 'The place names did not load.'} Eye ${Math.round(st.eyeAbs)} m above the sea${st.ground > 0.5 ? ` (ground here ${Math.round(st.ground)} m)` : ''}; sea level taken as ${dem.sea.toFixed(1)} m on the REMA ellipsoid.`);
-    look(site.face ?? (site.heading == null ? 0 : (site.heading + 180) % 360));
+    look(site.face ?? facing(site));
     await drawMap(); onScroll();
   } catch (e) { if (e.name !== 'AbortError') { say('Could not load: ' + e.message); pano.innerHTML = ''; $('flat').hidden = true; } }
+}
+
+// where to look first: at Casey if it is near, else over the stern
+const CASEY = { lat: -66.2821, lon: 110.5275 };
+function facing(site) {
+  const [e, n] = toLocal(st.geo, ...toPS.forward([CASEY.lon, CASEY.lat])), d = Math.hypot(e, n);
+  if (d < R && d > 300) return (Math.atan2(e, n) * 180 / Math.PI + 360) % 360;
+  return site.heading == null ? 0 : (site.heading + 180) % 360;
 }
 
 async function redrawAll() {
@@ -326,10 +335,20 @@ function fillGaps() {
   }
 }
 
+const RU = 56;             // the compass strip above the view, px
+// bow, starboard, stern and port on the compass
+function marks() {
+  const p = ppd(), hd = st.site?.heading; let s = ''; if (hd == null) return s;
+  for (const [r, nm] of [[0, 'bow'], [90, 'starboard'], [180, 'stern'], [270, 'port']]) for (const off of [-180, 180, 540]) {
+    const x = ((hd + r) % 360 + off) * p; if (x >= 0 && x <= 720 * p) s += `<text class="card ship" x="${x}" y="${RU - 40}" text-anchor="middle">${nm}</text><line x1="${x}" x2="${x}" y1="${RU - 36}" y2="${RU}" class="shipl"/>`;
+  }
+  return s;
+}
+
 function draw() {
   if (!st.img) return;
   fillGaps();
-  const p = ppd(), W = Math.round(720 * p), x0 = -180, X = (b) => (b - x0) * p, RU = 56, vs = p * st.vex;
+  const p = ppd(), W = Math.round(720 * p), x0 = -180, X = (b) => (b - x0) * p, vs = p * st.vex;
   const yA = (a) => RU + (AMAX - a) * vs, IH = (AMAX - AMIN) * vs, H = RU + IH + 4;
   let s = `<div style="position:relative;width:${W}px;height:${H}px">`;
   for (let i = -SLICES; i < 2 * SLICES; i++) {
@@ -350,10 +369,7 @@ function draw() {
     if (c) s += `<text class="card" x="${x}" y="${RU - 24}" text-anchor="middle">${c}</text>`;
     else if (!(b % 10) && (p >= 40 || !(b % 30))) s += `<text class="tt" x="${x}" y="${RU - 14}" text-anchor="middle">${bb}</text>`;
   }
-  const hd = st.site.heading;
-  if (hd != null) for (const [r, nm] of [[0, 'bow'], [90, 'starboard'], [180, 'stern'], [270, 'port']]) for (const off of [-360, 0, 360]) {
-    const x = X(hd + r + off); if (x >= 0 && x <= W) s += `<text class="card ship" x="${x}" y="${RU - 40}" text-anchor="middle">${nm}</text><line x1="${x}" x2="${x}" y1="${RU - 36}" y2="${RU}" class="shipl"/>`;
-  }
+  s += `<g id="marks">${marks()}</g>`;
   const fs = st.feats.filter((f) => f === st.sel || (f.v ? showLab(f) : st.showHid && major(f)))
     .sort((a, b) => (b === st.sel) - (a === st.sel) || b.v - a.v || (b.up != null) - (a.up != null) || a.d - b.d), used = [];
   for (const f of fs) for (const off of [-360, 0, 360]) {
@@ -389,11 +405,10 @@ function onScroll() {
 }
 pano.addEventListener('scroll', onScroll, { passive: true });
 
-function pick(i) {
-  const f = st.feats[i]; st.sel = f; st.pt = null;
+function pick(i) { const f = st.feats[i]; st.sel = f; st.pt = null; about(f); draw(); syncMap(); look(f.b, true); }
+function about(f) {
   const hd = st.site.heading, off = hd == null ? null : Math.round((f.b - hd + 540) % 360 - 180);
   $('info').innerHTML = `<b>${esc(f.name)}</b> <span class="sub">${esc(f.t)}, ${f.h} m${f.v ? '' : ', hidden from here'}</span><br>Bearing ${Math.round(f.b)}&deg; true${off == null ? '' : ` (${Math.abs(off)}&deg; ${off < 0 ? 'to port' : 'to starboard'} of the bow)`}, ${(f.d / 1000).toFixed(2)} km away.${f.nar ? '<br><span class="sub">' + esc(f.nar) + '</span>' : ''}`;
-  draw(); syncMap(); look(f.b, true);
 }
 pano.addEventListener('click', (e) => {
   const t = e.target.closest('[data-i]'); if (t) return pick(+t.dataset.i);
@@ -407,7 +422,8 @@ pano.addEventListener('click', (e) => {
 const press = (sel, el) => document.querySelectorAll(sel).forEach((x) => x.setAttribute('aria-pressed', x === el));
 document.querySelectorAll('[data-r]').forEach((b) => b.onclick = () => look((st.site?.heading ?? 0) + +b.dataset.r, true));
 document.querySelectorAll('[data-b]').forEach((b) => b.onclick = () => look(+b.dataset.b, true));
-document.querySelectorAll('[data-z]').forEach((b) => b.onclick = () => { st.zb = +b.dataset.z; press('[data-z]', b); draw(); syncMap(); });
+document.querySelectorAll('[data-z]').forEach((b) => b.onclick = () => { const c = centre(); st.zb = +b.dataset.z; press('[data-z]', b); draw(); look(c); syncMap(); });
+press('[data-z]', document.querySelector(`[data-z="${st.zb}"]`));   // phones start at 1x
 document.querySelectorAll('[data-v]').forEach((b) => b.onclick = async () => { const c = centre(); st.vex = +b.dataset.v; press('[data-v]', b); await redrawAll(); look(c); });
 $('hid').onclick = () => { st.showHid = !st.showHid; $('hid').setAttribute('aria-pressed', st.showHid); draw(); syncMap(); };
 $('all').onclick = () => { st.allN = !st.allN; $('all').setAttribute('aria-pressed', st.allN); draw(); syncMap(); };
@@ -423,43 +439,61 @@ $('go').onclick = () => {
 };
 document.querySelectorAll('[data-stn]').forEach((b) => b.onclick = () => { const [lat, lon] = b.dataset.stn.split(',').map(Number); $('lat').value = lat; $('lon').value = lon; $('go').click(); });
 
-// face: bearing to open on, else the stern
+// face: bearing to open on, else see facing()
 function showShip(p, face) {
-  told = null; asked = Date.now();
-  const when = new Date(p.t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  told = 0; asked = Date.now();
   $('lat').value = p.lat.toFixed(5); $('lon').value = p.lon.toFixed(5);
-  load({ lat: p.lat, lon: p.lon, heading: p.heading, ship: true, face, label: `Last public Nuyina position: ${Math.abs(p.lat).toFixed(4)}\u00b0S ${Math.abs(p.lon).toFixed(4)}\u00b0${p.lon < 0 ? 'W' : 'E'}${p.heading == null ? '' : `, heading ${Math.round(p.heading)}\u00b0`}, at ${when} (your time).` });
+  load({ lat: p.lat, lon: p.lon, heading: p.heading, t: p.t, ship: true, face, label: `Last public Nuyina position: ${Math.abs(p.lat).toFixed(4)}\u00b0S ${Math.abs(p.lon).toFixed(4)}\u00b0${p.lon < 0 ? 'W' : 'E'}, at ${clock(p.t)}.` });
+  setHeading(p);
 }
 
 async function loadShip() {
   say('Asking the AAD GeoServer for the last public Nuyina position...');
   try {
-    const p = await latest();
-    if (!p) throw new Error('no position');
+    const p = await shipNow();
+    if (p?.lat == null || p.lon == null) throw new Error('no position');
     showShip(p);
   } catch (e) { say('Could not get the ship position: ' + e.message); }
 }
 
-// has the ship moved since this view was drawn? Only offers: the view never changes by itself
-const CHECK = 5 * 60e3, FAR = 50, TURN = 15;   // ms, m, degrees
-let told = null, asked = 0, fresh = null;      // told: the position last waved away
-const apart = (a, b) => {
-  const n = (b.lat - a.lat) * 111320, e = (b.lon - a.lon) * 111320 * Math.cos(a.lat * Math.PI / 180);
-  return { d: Math.hypot(e, n), turn: a.heading == null || b.heading == null ? 0 : Math.abs((b.heading - a.heading + 540) % 360 - 180) };
-};
-const matters = (x) => x.d >= FAR || x.turn >= TURN;
+// The ship, every CHECK ms while its view is open. The heading marks follow it round at once: the
+// drawing depends only on where the ship is, so nothing you are looking at moves. A new position
+// is only offered.
+const CHECK = 60e3, FAR = 50;                  // ms, m
+let told = 0, asked = 0, fresh = null;         // told: how far off the last offer waved away was, m
+// newest record, and turn: degrees a minute over the last two or so, + to starboard
+async function shipNow() {
+  const rows = await track({ start: Date.now() - 10 * 60e3, every10: false, props: 'set_code,datetime,latitude,longitude,platform_heading_true' }).catch(() => []);
+  const p = rows.at(-1) ?? await latest(); if (!p) return null;
+  const a = rows.filter((x) => x.heading != null && p.t - x.t >= 2 * 60e3 && p.t - x.t <= 5 * 60e3).at(-1);
+  p.turn = a && p.heading != null ? ((p.heading - a.heading + 540) % 360 - 180) / ((p.t - a.t) / 60e3) : 0;
+  return p;
+}
+// 28 Dec 2026, 13:02 local time (02:02 UTC), with the UTC date where that is another day
+function clock(t, date = true) {
+  const f = (o, timeZone) => new Date(t).toLocaleString([], { ...o, timeZone });
+  const hm = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }, dm = { day: 'numeric', month: 'short' };
+  return `${date ? f({ ...dm, year: 'numeric' }) + ', ' : ''}${f(hm)} local time (${f(dm) === f(dm, 'UTC') ? '' : f(dm, 'UTC') + ', '}${f(hm, 'UTC')} UTC)`;
+}
+function setHeading(p) {
+  st.site.heading = p.heading;
+  const g = $('marks'), r = Math.abs(p.turn || 0); if (g) g.innerHTML = marks();
+  $('hdg').textContent = p.heading == null ? '' : ` Heading ${Math.round(p.heading) % 360}\u00b0${p.t === st.site.t ? '' : ` at ${clock(p.t, false)}`}${r >= 2 ? `, turning to ${p.turn > 0 ? 'starboard' : 'port'} about ${Math.round(r)}\u00b0 a minute` : ''}.`;
+  if (st.sel) about(st.sel);
+  onScroll(); flat?.update({ heading: p.heading });
+}
 async function checkShip() {
   const s = st.site; if (!s?.ship || document.hidden || Date.now() - asked < CHECK) return;
   asked = Date.now();
-  const p = await latest().catch(() => null); if (p?.lat == null || p.lon == null || st.site !== s) return;
-  const x = apart(s, p), on = matters(x) && (!told || matters(apart(told, p)));
-  fresh = p; $('moved').hidden = !on; if (!on) return;
-  const d = x.d < 1000 ? `${Math.round(x.d / 10) * 10} m` : `${(x.d / 1000).toFixed(1)} km`;
-  $('movedt').textContent = `The ship has ${x.d >= FAR ? `moved ${d}` : `turned ${Math.round(x.turn)}\u00b0`} since this view was drawn.`;
+  const p = await shipNow().catch(() => null); if (p?.lat == null || p.lon == null || st.site !== s) return;
+  setHeading(p);
+  const n = (p.lat - s.lat) * 111320, e = (p.lon - s.lon) * 111320 * Math.cos(s.lat * Math.PI / 180), d = Math.hypot(e, n);
+  fresh = { ...p, d }; $('moved').hidden = d < Math.max(FAR, 2 * told); if ($('moved').hidden) return;
+  $('movedt').textContent = `The ship has moved ${d < 1000 ? `${Math.round(d / 10) * 10} m` : `${(d / 1000).toFixed(1)} km`} since this view was drawn.`;
 }
 $('upd').onclick = () => showShip(fresh, centre());
-$('later').onclick = () => { told = fresh; $('moved').hidden = true; };
-setInterval(checkShip, 20e3);                  // asks only once CHECK has passed
+$('later').onclick = () => { told = fresh.d; $('moved').hidden = true; };
+setInterval(checkShip, 10e3);                  // asks only once CHECK has passed
 document.addEventListener('visibilitychange', checkShip);
 
 // ---- photos (kept in this browser only) ----

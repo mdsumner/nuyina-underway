@@ -88,11 +88,12 @@ export async function latest(signal) {
 }
 
 // Track between two times (ms), thinned to 10-minute steps on the server.
-export async function track({ start, end = Date.now() + 3600e3, code = null, every10 = true }, signal) {
+// props: the columns to ask for, when only some are wanted.
+export async function track({ start, end = Date.now() + 3600e3, code = null, every10 = true, props = PROPS }, signal) {
   const f = [`datetime BETWEEN '${iso(start)}' AND '${iso(end)}'`];
   if (code) f.push(`set_code = '${code}'`);
   if (every10) f.push(`dateFormat('mm', datetime) IN ('00','10','20','30','40','50')`);
-  const rows = await getCsv({ cql_filter: f.join(' AND '), sortBy: 'datetime A', propertyName: PROPS }, signal);
+  const rows = await getCsv({ cql_filter: f.join(' AND '), sortBy: 'datetime A', propertyName: props }, signal);
   return rows.map(toPoint).filter((p) => p.lat !== null && p.lon !== null && p.lat > -90 && p.lat < 90);
 }
 
