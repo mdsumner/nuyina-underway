@@ -24,6 +24,8 @@ local bake in `data/` instead, which is not in the repository.
 
 `NUYINA_CONTEXT=<clone of nuyina-context> python3 scripts/flow_bake.py <stage>`,
 with `grids` first, then `base`, `currents` and `ice`, then `track` and `meta`.
+`BREMEN_DIR` names a local copy of Bremen's `s3125/netcdf` folder, if there is
+one; other days are downloaded.
 It runs from `START` in the script to today, adds the new frames, and reads
 the last 15 days of currents again, as forecasts are replaced by analyses.
 Currents can run in parts side by side: `currents --shard 0/2` and `1/2`.
