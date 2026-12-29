@@ -28,11 +28,11 @@ VIEWS = {
     "south": ("+proj=laea +lat_0=-90 +lon_0=0 +datum=WGS84 +type=crs", 6.2e6),
     "north": ("+proj=laea +lat_0=90 +lon_0=0 +datum=WGS84 +type=crs", 5.2e6),
     # transverse Mercator on a sphere, all the way round through both poles: the
-    # top joins the bottom. It runs to infinity at 115 E and 65 W on the equator,
-    # in Borneo and the Amazon.
+    # top joins the bottom. It runs to infinity on the equator at 90 degrees either
+    # side of TM_LON: in the Congo basin, and in the Pacific south of Hawaii.
     "transverse": ("transverse", np.pi * 6371000),
 }
-TM_LON, TM_MID = 25, -60                      # central meridian; angle along it at the middle of the map
+TM_LON, TM_MID = 110.53, -60                  # central meridian, Casey's; angle along it at the middle of the map
 SIZES = {"transverse": (1536, 1024)}          # current and ice pixels, where not N_CUR and N_ICE
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "docs", "flow", "data")
@@ -61,7 +61,7 @@ def transverse(x, y, inverse):
     x, y = np.asarray(x, "f8"), np.asarray(y, "f8")
     if inverse:
         phi, s = y / r + np.radians(TM_MID), 1 / np.cosh(x / r)
-        a, e, n = s * np.cos(phi), np.tanh(x / r), s * np.sin(phi)      # toward 25 E, 115 E, north
+        a, e, n = s * np.cos(phi), np.tanh(x / r), s * np.sin(phi)      # toward TM_LON, 90 degrees east of it, north
         return np.degrees(np.arctan2(a * np.sin(c) + e * np.cos(c), a * np.cos(c) - e * np.sin(c))), np.degrees(np.arcsin(n))
     lon, lat = np.radians(x) - c, np.radians(y)
     phi = np.arctan2(np.sin(lat), np.cos(lat) * np.cos(lon)) - np.radians(TM_MID)
@@ -344,7 +344,7 @@ def track(work):
         g = place(v, a, b)
         g.astype("<f4").tofile(f"{OUT}/{v}/place.bin")
         mid = (g[1:, 1:] + g[:-1, 1:] + g[1:, :-1] + g[:-1, :-1]) / 4
-        far = b[1:, 1:] < -10                     # the transverse view has no limit near Borneo
+        far = b[1:, 1:] < -10                     # the transverse view has no limit at 20.5 E on the equator
         err = np.hypot(*np.moveaxis(mid - place(v, a[1:, 1:] - 0.5, b[1:, 1:] - 0.5), -1, 0))[far] * 2 * VIEWS[v][1] / 1000
         print("place", v, "largest interpolation error south of 10 S, map km: %.2f" % err.max())
     cols = [h, lon, lat, dist, conc]

@@ -11,7 +11,7 @@ visualization, not for analysis: use the sources below for quantitative work.
 | `spilhaus/` | `+proj=spilhaus` (PROJ 9.6 or later), WGS84 | 11 800 km |
 | `south/` | `+proj=laea +lat_0=-90 +lon_0=0 +datum=WGS84` | 6 200 km |
 | `north/` | `+proj=laea +lat_0=90 +lon_0=0 +datum=WGS84` | 5 200 km |
-| `transverse/` | transverse Mercator on a sphere of radius 6 371 km, central meridian 25 E, all the way round through both poles; the map centre is at 60 S, 25 E, and the top edge joins the bottom | pi x 6 371 km |
+| `transverse/` | transverse Mercator on a sphere of radius 6 371 km, central meridian 110.53 E (Casey), all the way round through both poles; the map centre is at 60 S, 110.53 E, and the top edge joins the bottom | pi x 6 371 km |
 
 Each grid is square and centred on the projection's origin, row 0 at the top.
 
