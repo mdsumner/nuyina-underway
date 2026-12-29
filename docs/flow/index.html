@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>One moving ocean</title>
+<link rel="icon" href="data:,">
+<meta name="description" content="Ocean currents and sea ice in motion, with RSV Nuyina travelling through it.">
+<style>
+:root{color-scheme:dark;--ink:#eef5f8;--mute:#a9bcc8;--panel:rgba(6,16,28,.78);--line:rgba(190,215,230,.24);--ship:#ff5a4f;--on:#d9f3f1}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#050e1e;color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+#stage{position:fixed;inset:0;touch-action:none;cursor:grab}
+#stage:active{cursor:grabbing}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#over{pointer-events:none}
+#head{position:fixed;left:max(18px,env(safe-area-inset-left));top:14px;pointer-events:none;text-shadow:0 1px 6px #020814,0 0 2px #020814;max-width:min(440px,70vw)}
+h1{font-size:15px;font-weight:600;margin:0;color:var(--mute)}
+#date{font-size:clamp(28px,5vw,48px);font-weight:650;line-height:1.08;font-variant-numeric:tabular-nums;white-space:nowrap}
+#ship{margin:6px 0 0}
+#held{margin:2px 0 0;font-size:14px}
+#held:not(:empty),#ship:not(:empty){background:rgba(6,16,28,.6);border-radius:6px;padding:3px 8px;margin-left:-8px;width:fit-content}
+#foot{position:fixed;left:0;right:0;bottom:0;background:var(--panel);padding:8px max(16px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+button,select{font:inherit;font-size:15px;min-height:40px;padding:0 13px;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:7px;cursor:pointer}
+select{background:#0c1a2a;max-width:14em}
+button:hover{border-color:var(--mute)}
+button[aria-pressed=true]{background:var(--on);color:#07202a;border-color:var(--on)}
+:focus-visible{outline:3px solid #ffd27a;outline-offset:2px}
+#play{min-width:78px}
+#time{position:relative;flex:1 1 200px;min-width:0;height:40px}
+#t{position:absolute;inset:0;width:100%;margin:0;height:28px;accent-color:var(--on);cursor:pointer}
+#segs{position:absolute;left:8px;right:8px;bottom:3px;height:5px}
+#segs i{position:absolute;height:5px;border-radius:3px;background:var(--ship);opacity:.85}
+.gap{flex:1}
+.set{display:flex}.set button{border-radius:0;margin-left:-1px}.set button:first-child{border-radius:7px 0 0 7px;margin:0}.set button:last-child{border-radius:0 7px 7px 0}
+#foot .row+.row{margin-top:6px}
+#about{position:fixed;right:max(14px,env(safe-area-inset-right));top:14px;text-align:right}
+#about>button,#key{background:var(--panel)}
+#text{margin-top:8px;text-align:left;background:rgba(6,16,28,.94);border:1px solid var(--line);border-radius:9px;padding:12px 16px;width:min(400px,calc(100vw - 28px));max-height:62vh;overflow:auto;font-size:15px}
+#text p{margin:0 0 10px}#text a{color:#9fe3df}
+#key{position:fixed;right:max(14px,env(safe-area-inset-right));bottom:calc(var(--foot,110px) + 14px);padding:7px 11px;border-radius:8px;font-size:13px;pointer-events:none}
+#key b{display:block;width:150px;height:7px;border-radius:4px;margin:4px 0 2px;background:linear-gradient(90deg,#3d8fb5,#7fe3d6 35%,#ffe9a6 70%,#ff8c42)}
+#key span{display:flex;justify-content:space-between}
+#msg{position:fixed;left:50%;top:45%;transform:translateX(-50%);background:var(--panel);padding:8px 16px;border-radius:8px}
+[hidden]{display:none!important}
+@media (max-width:640px){#key{display:none}button,select{padding:0 10px;font-size:14px}#about>button{font-size:14px}#ship{font-size:15px}.gap{display:none}#foot .row+.row{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}#foot .row+.row>*{flex:none}#voy{max-width:11em}}
+</style>
+</head>
+<body>
+<div id="stage" role="img" aria-label="Animated map of ocean currents, sea ice and the track of RSV Nuyina"><canvas id="gl"></canvas><canvas id="over"></canvas></div>
+<div id="head"><h1>One moving ocean</h1><div id="date">&nbsp;</div><p id="ship"></p><p id="held"></p></div>
+<div id="about"><button id="info" aria-expanded="false" aria-controls="text">About</button>
+<div id="text" hidden>
+<p>The ocean from December 2021, when Nuyina first sailed south, to today: surface currents, sea ice at both ends of the Earth, and the Australian icebreaker RSV Nuyina. Her position comes live from the ship's data feed.</p>
+<p><strong>One ocean</strong> is the Spilhaus projection, which cuts the map through land so the sea stays in one piece. Antarctica is in the middle and the Arctic is at the top left.</p>
+<p><strong>Endless ocean</strong> is an older idea, the transverse Mercator projection: the familiar Mercator map turned on its side, so it runs through both poles and back to where it started. Drag it up or down as far as you like. North is up around Africa, and the Pacific is upside down. Sizes swell toward the left and right edges.</p>
+<p>The streaks follow the real direction of the current and are longer where it is faster. Their pace is exaggerated and does not match the calendar. Under ice they show the water, not the drift of the ice. <strong>Speed</strong> colours the water by how fast it is moving, and changes with the calendar.</p>
+<p>Currents are daily means from a model that takes in observations, shown every 5 days and blended between; the newest may be a forecast. Sea ice is from satellites, on a 25 km grid, every 2 days, and runs a week or two behind. When either has not caught up with the date, the newest image stays and the page gives its day. The satellite record has no data for 9 August 2026, so 7 August is shown again.</p>
+<p>Drag to move, scroll or pinch to zoom. Space plays and pauses; the arrow keys step a day.</p>
+<p>Currents: generated using E.U. Copernicus Marine Service Information, <a href="https://doi.org/10.48670/moi-00016">doi:10.48670/moi-00016</a> and, before June 2022, <a href="https://doi.org/10.48670/moi-00021">doi:10.48670/moi-00021</a>. Sea ice: NOAA/NSIDC Climate Data Record G02202 v6. Sea floor: GEBCO 2026. Track: Australian Antarctic Division, <a href="../">Nuyina underway</a>.</p>
+<p>Science-dev work by Michael Sumner, not an official Australian Antarctic Division publication.</p>
+</div></div>
+<div id="key">Current speed<b></b><span><i>slow</i><i>1 m/s +</i></span></div>
+<div id="msg" role="status">Loading</div>
+<div id="foot">
+<div class="row"><button id="play">Pause</button><select id="season" aria-label="Season"></select><div id="time"><input id="t" type="range" min="0" step="0.25" aria-label="Date"><div id="segs" aria-hidden="true"></div></div></div>
+<div class="row"><button id="now">Now</button><button data-view="spilhaus">One ocean</button><button data-view="transverse">Endless ocean</button><button data-view="south">Antarctica</button><button data-view="north">Arctic</button><button data-view="both">Both poles</button>
+<span class="set" role="group" aria-label="Currents shown as"><button data-flow="lines">Lines</button><button data-flow="speed">Speed</button><button data-flow="both">Both</button></span>
+<select id="voy" aria-label="Follow a voyage"><option value="">Follow the ship</option></select>
+<span class="gap"></span><button id="png" title="Save a picture">Picture</button><button id="rec" title="Record up to 20 seconds">Clip</button></div>
+</div>
+<script type="module" src="flow.js"></script>
+</body>
+</html>
