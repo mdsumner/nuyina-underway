@@ -49,13 +49,13 @@ if (!gl) { $('msg').textContent = 'This page needs WebGL 2, which this browser d
 
 const FIELD = `
 uniform sampler2D uCurA, uCurB, uIceA, uIceB, uLand;
-uniform float uCurMix, uIceMix, uWrap;
+uniform float uCurMix, uIceMix, uWrap, uLod;
 vec2 on(vec2 p){ return uWrap > 0.5 ? vec2(p.x, fract(p.y)) : p; }
 bool off(vec2 p, float m){ return p.x < m || p.x > 1.0 - m || uWrap < 0.5 && (p.y < m || p.y > 1.0 - m); }
 float iceAt(vec2 p){ p = on(p); return mix(texture(uIceA,p).r, texture(uIceB,p).r, uIceMix) * 1.02; }
 vec2 half2(sampler2D s, vec2 p){
-  float y = clamp(p.y, 0.0005, 0.9995) * 0.5;
-  return (vec2(texture(s, vec2(p.x, y)).r, texture(s, vec2(p.x, y + 0.5)).r) * 255.0 - 128.0) / 127.0;
+  float m = 0.0005 * exp2(uLod), y = clamp(p.y, m, 1.0 - m) * 0.5;
+  return (vec2(textureLod(s, vec2(p.x, y), uLod).r, textureLod(s, vec2(p.x, y + 0.5), uLod).r) * 255.0 - 128.0) / 127.0;
 }
 vec2 dec(vec2 q){ q *= step(vec2(0.012), abs(q)); return sign(q) * q * q * ${meta.cur.vmax.toFixed(1)}; }
 float speedAt(vec2 p){ p = on(p); return mix(length(dec(half2(uCurA,p))), length(dec(half2(uCurB,p))), uCurMix); }  // speeds blended, not vectors: no false dip between frames
@@ -180,9 +180,9 @@ function image(path, grey = true) {
     const bmp = await createImageBitmap(await r.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
     const t = gl.createTexture();
     gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, t); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    if (grey) gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, bmp);
+    if (grey) { gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, bmp); gl.generateMipmap(gl.TEXTURE_2D); }
     else { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp); gl.generateMipmap(gl.TEXTURE_2D); }
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, grey ? gl.LINEAR : gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     bmp.close(); e.tex = t; failed = 0;
@@ -292,6 +292,12 @@ function bind(P, f) {
   set(0, 'uCurA', f.cur.A); set(1, 'uCurB', f.cur.B); set(2, 'uIceA', f.ice.A); set(3, 'uIceB', f.ice.B); set(4, 'uLand', f.land); set(5, 'uBase', f.base);
   gl.uniform1f(P.u.uWrap, f.wrap); gl.uniform1f(P.u.uCurMix, f.cur.mix); gl.uniform1f(P.u.uIceMix, f.ice.mix);
 }
+// On a small screen a step spans a whole eddy, and streaks would kink and thrash.
+// Past 34 km a pixel they follow currents averaged over about two pixels.
+function blur(view, u) {
+  const wide = 2 * meta.views[view].half / 1000, km = wide * u, cell = wide / (view === 'transverse' ? 1536 : 1024);
+  return Math.max(0, Math.log2(Math.max(1, Math.min(4.5 * (km - 34), 2.2 * km)) / cell));
+}
 function drawPane(p, f, clock) {
   const c = cams[p.view], u = px(p);
   gl.viewport(p.x * dpr, (H - p.y - p.h) * dpr, p.w * dpr, p.h * dpr);
@@ -307,7 +313,7 @@ function drawPane(p, f, clock) {
   const tile = 2 ** (Math.ceil(Math.log2(Math.max(p.w, p.h) * u * 1.05) * 2) / 2);
   const n = Math.round(Math.min((tile / u) ** 2 / 120, W < 700 ? 6500 : MOST) * thin);
   gl.useProgram(pathP.p); bind(pathP, f);
-  gl.uniform2f(pathP.u.uCentre, c.x, c.y); gl.uniform1f(pathP.u.uPx, u); gl.uniform1f(pathP.u.uTile, tile); gl.uniform1f(pathP.u.uTime, clock);
+  gl.uniform2f(pathP.u.uCentre, c.x, c.y); gl.uniform1f(pathP.u.uPx, u); gl.uniform1f(pathP.u.uLod, blur(p.view, u)); gl.uniform1f(pathP.u.uTile, tile); gl.uniform1f(pathP.u.uTime, clock);
   gl.enable(gl.RASTERIZER_DISCARD);
   gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, feedback); gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, points);
   gl.beginTransformFeedback(gl.POINTS); gl.drawArrays(gl.POINTS, 0, n); gl.endTransformFeedback();
