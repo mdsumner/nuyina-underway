@@ -29,7 +29,8 @@ Each grid is square and centred on the projection's origin, row 0 at the top.
 The northern sea ice record has no data for 9 August 2026; that frame repeats
 7 August. Southern ice is newer than northern: `ice.north` in `meta.json` counts
 the frames with their own northern map, and later frames repeat the last one.
-The newest current frames may be forecasts, and are replaced later.
+Updated daily. The newest current frames may be forecasts, and are replaced
+later.
 
 ## Sources and credit
 

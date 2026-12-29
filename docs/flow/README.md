@@ -18,7 +18,8 @@ local bake in `data/` instead, which is not in the repository.
 - Track: positions after `track.bin` come from the live WFS on each visit and
   every 10 minutes, through `../map/js/underway.js`; voyages too.
 - Sea ice and currents: fixed files. Past the last frame the page holds the
-  newest image and gives its date. Nothing rebuilds them on a schedule yet.
+  newest image and gives its date. `scripts/flow_daily.sh`
+  adds new ones; it is meant to run once a day.
 
 ## Rebuild
 
@@ -29,6 +30,11 @@ one; other days are downloaded.
 It runs from `START` in the script to today, adds the new frames, and reads
 the last 15 days of currents again, as forecasts are replaced by analyses.
 Currents can run in parts side by side: `currents --shard 0/2` and `1/2`.
+
+`scripts/flow_daily.sh WORK` runs `ice`, `currents`, `track` and `meta`, then
+lists the files that differ from the published ones; with `--go` it uploads
+them. `scripts/flow_publish.py` does that last step alone. It stops if a
+published file is missing from the bake or the bake is behind.
 
 URL: `?view=spilhaus|transverse|south|north|both&flow=lines|speed|both&date=2026-01-10&voyage=202526020&play=0`,
 or `?now` for the ship's newest position.
