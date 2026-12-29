@@ -95,6 +95,15 @@ uniform vec2 uCentre; uniform float uPx, uTile, uTime; ${FIELD}
 out vec4 o0; out vec4 o1; out vec4 o2; out vec4 o3; out vec4 o4; out vec4 o5;
 uvec3 pcg(uvec3 v){ v = v*1664525u+1013904223u; v.x+=v.y*v.z; v.y+=v.z*v.x; v.z+=v.x*v.y; v ^= v>>16u; v.x+=v.y*v.z; v.y+=v.z*v.x; v.z+=v.x*v.y; return v; }
 vec2 stepOf(vec2 p){ vec2 w = current(p); float s = length(w); return s < 0.004 ? vec2(0) : w / s * pow(s, 0.7) * 3.6 * uPx; }
+// on to step number "to"; at a coast or the map's edge the streak stops where it is
+void walk(inout vec2 p, inout vec2 d, inout int n, int to){
+  for (int i = 0; i < ${STEPS}; i++) {
+    if (n >= to) break;
+    vec2 q = p + d, e = stepOf(q);
+    if (d == vec2(0) || e == vec2(0) || off(q, 0.0)) d = vec2(0); else { p = q; d = e; }
+    n++;
+  }
+}
 void main(){
   o0 = o1 = o2 = o3 = o4 = o5 = vec4(0);          // o5.z: how visible the streak is, 0 for none
   float phase = float(pcg(uvec3(gl_VertexID, 7, 3)).x) / 4294967295.0;
@@ -103,32 +112,28 @@ void main(){
   vec2 lo = uCentre - uTile * 0.5, p = lo + mod(h * uTile - lo, uTile);
   if (off(p, 0.002) || texture(uLand, on(p)).r > 0.3) return;
   vec2 d = stepOf(p); if (d == vec2(0)) return;
-  vec2 P[${SEG + 1}]; int k = 0; float head = age * ${STEPS.toFixed(1)};
-  for (int i = 0; i <= ${STEPS}; i++) {
-    for (; k <= ${SEG}; k++) {
-      float s = max(0.0, head - (1.0 - float(k) / ${SEG.toFixed(1)}) * ${TAIL.toFixed(1)});
-      if (s >= float(i + 1)) break;
-      P[k] = p + d * (s - float(i));
-    }
-    if (k > ${SEG}) break;
-    vec2 q = p + d, e = stepOf(q);                  // at a coast or the map's edge the streak stops where it is
-    if (d == vec2(0) || e == vec2(0) || off(q, 0.0)) d = vec2(0);
-    else { p = q; d = e; }
-  }
-  o0 = vec4(P[0], P[1]); o1 = vec4(P[2], P[3]); o2 = vec4(P[4], P[5]); o3 = vec4(P[6], P[7]); o4 = vec4(P[8], P[9]);
-  o5 = vec4(P[10], smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.82, 1.0, age)), 0);
+  // written out point by point: arrays indexed in a loop leave points unset on some phones
+  float head = age * ${STEPS.toFixed(1)}, s; int n = 0;
+${Array.from({ length: SEG + 1 }, (_, k) => `  s = max(0.0, head - ${((1 - k / SEG) * TAIL).toFixed(4)}); walk(p, d, n, int(s)); vec2 p${k} = p + d * (s - float(n));`).join('\n')}
+  o0 = vec4(p0, p1); o1 = vec4(p2, p3); o2 = vec4(p4, p5); o3 = vec4(p6, p7); o4 = vec4(p8, p9);
+  o5 = vec4(p10, smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.82, 1.0, age)), 0);
 }`;
 const FLOW_VS = `#version 300 es
 precision highp float; precision highp sampler2D;
 layout(location=0) in vec4 a0; layout(location=1) in vec4 a1; layout(location=2) in vec4 a2;
 layout(location=3) in vec4 a3; layout(location=4) in vec4 a4; layout(location=5) in vec4 a5;
 uniform vec2 uCentre, uSize; uniform float uPx, uWidth; out vec4 vC; ${FIELD}
+vec2 at(int k){ vec4 v = k < 2 ? a0 : k < 4 ? a1 : k < 6 ? a2 : k < 8 ? a3 : k < 10 ? a4 : a5; return (k & 1) == 0 ? v.xy : v.zw; }
+float gap(vec4 v){ return distance(v.xy, v.zw); }
 void main(){
   gl_Position = vec4(2,2,2,1); vC = vec4(0);
   if (a5.z <= 0.0) return;
-  vec2 P[${SEG + 1}] = vec2[${SEG + 1}](a0.xy, a0.zw, a1.xy, a1.zw, a2.xy, a2.zw, a3.xy, a3.zw, a4.xy, a4.zw, a5.xy);
+  // no current draws a piece this long: a streak with one has a bad point
+  float far = 12.0 * uPx;
+  if (gap(a0) > far || gap(a1) > far || gap(a2) > far || gap(a3) > far || gap(a4) > far || distance(a0.zw, a1.xy) > far || distance(a1.zw, a2.xy) > far
+    || distance(a2.zw, a3.xy) > far || distance(a3.zw, a4.xy) > far || distance(a4.zw, a5.xy) > far) return;
   int k = gl_VertexID >> 1; float f = float(k) / ${SEG.toFixed(1)}, side = float(gl_VertexID & 1) * 2.0 - 1.0;
-  vec2 p = P[k], d = (P[min(k + 1, ${SEG})] - P[max(k - 1, 0)]) / uPx;
+  vec2 p = at(k), d = (at(min(k + 1, ${SEG})) - at(max(k - 1, 0))) / uPx;
   float l = length(d); vec2 nrm = l > 1e-4 ? vec2(-d.y, d.x) / l : vec2(0);
   float sp = length(current(p)), ice = smoothstep(0.15, 0.8, iceAt(p));
   vec2 q = (p - uCentre) / uPx + nrm * side * uWidth * (0.35 + 0.65 * f);
