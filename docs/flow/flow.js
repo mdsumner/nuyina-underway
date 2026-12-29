@@ -293,9 +293,10 @@ function bind(P, f) {
   gl.uniform1f(P.u.uWrap, f.wrap); gl.uniform1f(P.u.uCurMix, f.cur.mix); gl.uniform1f(P.u.uIceMix, f.ice.mix);
 }
 // On a small screen a step spans a whole eddy, and streaks would kink and thrash.
-// Past 34 km a pixel they follow currents averaged over about two pixels.
-function blur(view, u) {
-  const wide = 2 * meta.views[view].half / 1000, km = wide * u, cell = wide / (view === 'transverse' ? 1536 : 1024);
+// Where the whole view puts more than 34 km in a pixel they follow averaged
+// currents, by the size of the screen and not the zoom: zooming keeps the flow.
+function blur({ view, w, h }) {
+  const wide = 2 * meta.views[view].half / 1000, km = wide * HOME[view].span / Math.min(w, h), cell = wide / (view === 'transverse' ? 1536 : 1024);
   return Math.max(0, Math.log2(Math.max(1, Math.min(4.5 * (km - 34), 2.2 * km)) / cell));
 }
 function drawPane(p, f, clock) {
@@ -313,7 +314,7 @@ function drawPane(p, f, clock) {
   const tile = 2 ** (Math.ceil(Math.log2(Math.max(p.w, p.h) * u * 1.05) * 2) / 2);
   const n = Math.round(Math.min((tile / u) ** 2 / 120, W < 700 ? 6500 : MOST) * thin);
   gl.useProgram(pathP.p); bind(pathP, f);
-  gl.uniform2f(pathP.u.uCentre, c.x, c.y); gl.uniform1f(pathP.u.uPx, u); gl.uniform1f(pathP.u.uLod, blur(p.view, u)); gl.uniform1f(pathP.u.uTile, tile); gl.uniform1f(pathP.u.uTime, clock);
+  gl.uniform2f(pathP.u.uCentre, c.x, c.y); gl.uniform1f(pathP.u.uPx, u); gl.uniform1f(pathP.u.uLod, blur(p)); gl.uniform1f(pathP.u.uTile, tile); gl.uniform1f(pathP.u.uTime, clock);
   gl.enable(gl.RASTERIZER_DISCARD);
   gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, feedback); gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, points);
   gl.beginTransformFeedback(gl.POINTS); gl.drawArrays(gl.POINTS, 0, n); gl.endTransformFeedback();
