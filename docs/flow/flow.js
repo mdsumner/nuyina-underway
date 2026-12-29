@@ -375,6 +375,8 @@ function words(s) {
   if (s && live === 'no' && state.t * HOUR > T(NT - 1)) line += `${line ? '. ' : ''}Live positions are not available: last seen ${stamp.format(new Date(meta.start + T(NT - 1) * HOUR_MS))} UTC`;
   const day = (d) => short.format(new Date(meta.start + d * DAY));
   const old = [['Sea ice', 'ice'], ['Currents', 'cur']].filter(([, k]) => state.t > newest(k) + 1).map(([w, k]) => `${w} from ${day(newest(k))}, the latest`);
+  const arctic = meta.ice.step * ((meta.ice.north ?? meta.ice.n) - 1);      // the Arctic maps can end earlier
+  if (state.view !== 'south' && arctic < newest('ice') && state.t > arctic + 1) old.push(`Arctic sea ice from ${day(arctic)}, the latest`);
   $('held').textContent = old.join('. ');
   if (date + line !== lastText) { $('date').textContent = date; $('ship').textContent = line; lastText = date + line; }
   if (document.activeElement !== $('t') || state.play) $('t').value = state.t;
@@ -484,7 +486,7 @@ for (const k of ['pointerup', 'pointercancel']) stage.addEventListener(k, (e) =>
 stage.addEventListener('wheel', (e) => { e.preventDefault(); zoom(paneAt(e.clientX, e.clientY), e.clientX, e.clientY, Math.exp(e.deltaY * 0.0014)); }, { passive: false });
 
 // ---- pictures and clips: the map, the date and the credit on one canvas
-const CREDIT = 'Currents: generated using E.U. Copernicus Marine Service Information. Sea ice: NOAA/NSIDC. Sea floor: GEBCO 2026. Track: Australian Antarctic Division';
+const CREDIT = 'Currents: generated using E.U. Copernicus Marine Service Information. Sea ice: University of Bremen, NOAA/NSIDC. Sea floor: GEBCO 2026. Track: Australian Antarctic Division';
 const sheet = document.createElement('canvas'), sx = sheet.getContext('2d');
 function compose() {
   const h = Math.round((H - footH) * dpr) & ~1, w = canvas.width & ~1;

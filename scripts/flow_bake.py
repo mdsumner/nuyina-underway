@@ -9,10 +9,11 @@ of each other and `meta` goes last. Needs GDAL's Python bindings with PROJ 9.6
 or later (+proj=spilhaus), numpy, scipy, Pillow, xarray, zarr, icechunk.
 
 Sources: Copernicus Marine GLOBAL_ANALYSISFORECAST_PHY_001_024 (uo, vo at
-0.49 m, daily means), NOAA/NSIDC G02202 v6 sea ice through the source.coop
-index, GEBCO 2026 on source.coop, and this repository's 10-minute track.
+0.49 m, daily means), University of Bremen ASI AMSR2 v5.4 sea ice in the
+south (BREMEN_DIR, a local copy, is read first), NOAA/NSIDC G02202 v6 in the
+north through the source.coop index, GEBCO 2026 on source.coop, and this repository's 10-minute track.
 """
-import argparse, json, os, sys, time, urllib.request
+import argparse, json, os, sys, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import numpy as np
@@ -28,12 +29,12 @@ VIEWS = {
     "south": ("+proj=laea +lat_0=-90 +lon_0=0 +datum=WGS84 +type=crs", 6.2e6),
     "north": ("+proj=laea +lat_0=90 +lon_0=0 +datum=WGS84 +type=crs", 5.2e6),
     # transverse Mercator on a sphere, all the way round through both poles: the
-    # top joins the bottom. It runs to infinity at 115 E and 65 W on the equator,
-    # in Borneo and the Amazon.
+    # top joins the bottom. It runs to infinity on the equator at 90 degrees either
+    # side of TM_LON: in the Congo basin, and in the Pacific south of Hawaii.
     "transverse": ("transverse", np.pi * 6371000),
 }
-TM_LON, TM_MID = 25, -60                      # central meridian; angle along it at the middle of the map
-SIZES = {"transverse": (1536, 1024)}          # current and ice pixels, where not N_CUR and N_ICE
+TM_LON, TM_MID = 110.53, -60                  # central meridian, Casey's; angle along it at the middle of the map
+SIZES = {"transverse": (1536, 1024), "south": (1024, 1024)}          # current and ice pixels, where not N_CUR and N_ICE
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "docs", "flow", "data")
 CUR = ("https://s3.waw3-1.cloudferro.com/mdl-arco-time-007/arco/GLOBAL_ANALYSISFORECAST_PHY_001_024/"
@@ -43,6 +44,8 @@ CUR_EARLY = ("https://s3.waw3-1.cloudferro.com/mdl-arco-time-025/arco/GLOBAL_MUL
              "cmems_mod_glo_phy_my_0.083deg_P1D-m_202311/timeChunked.zarr")
 EARLY_TO = datetime(2022, 6, 1)
 GEBCO = "/vsicurl/https://data.source.coop/ausantarctic/gebco/GEBCO_2026.tif"
+BREMEN = "https://data.seaice.uni-bremen.de/amsr2/asi_daygrid_swath/s3125/netcdf"
+BREMEN_DIR = os.environ.get("BREMEN_DIR", "")   # a local copy of that folder, if there is one
 TRACK = "https://github.com/mdsumner/nuyina-underway/releases/download/v0.0.1/nuyina_track_hourly.json"
 
 
@@ -61,7 +64,7 @@ def transverse(x, y, inverse):
     x, y = np.asarray(x, "f8"), np.asarray(y, "f8")
     if inverse:
         phi, s = y / r + np.radians(TM_MID), 1 / np.cosh(x / r)
-        a, e, n = s * np.cos(phi), np.tanh(x / r), s * np.sin(phi)      # toward 25 E, 115 E, north
+        a, e, n = s * np.cos(phi), np.tanh(x / r), s * np.sin(phi)      # toward TM_LON, 90 degrees east of it, north
         return np.degrees(np.arctan2(a * np.sin(c) + e * np.cos(c), a * np.cos(c) - e * np.sin(c))), np.degrees(np.arcsin(n))
     lon, lat = np.radians(x) - c, np.radians(y)
     phi = np.arctan2(np.sin(lat), np.cos(lat) * np.cos(lon)) - np.radians(TM_MID)
@@ -177,68 +180,125 @@ def context():
     return sources
 
 
+def again(f):                                   # source servers drop a connection now and then
+    for wait in (2, 5, 15, 30, None):
+        try:
+            return f()
+        except Exception:
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
+def _bremen(work, d):
+    """One day averaged to 6.25 km, kept in the work folder."""
+    import netCDF4
+    name = f"{d:%Y}/asi-AMSR2-s3125-{d:%Y%m%d}-v5.4.nc"
+    if os.path.exists(f"{BREMEN_DIR}/{name}"):
+        n = netCDF4.Dataset(f"{BREMEN_DIR}/{name}")
+    else:
+        n = netCDF4.Dataset(name, memory=again(lambda: urllib.request.urlopen(f"{BREMEN}/{name}", timeout=120).read()))
+    assert n["x"][0] == -3948437.5 and n["y"][0] == -3948437.5 and n["z"].shape == (2656, 2528)
+    a = np.ma.filled(n["z"][:].astype("f4"), np.nan).reshape(1328, 2, 1264, 2)
+    ok = np.isfinite(a)
+    c = ok.sum((1, 3))
+    a = np.where(c > 0, np.round(np.where(ok, a, 0).sum((1, 3)) / np.maximum(c, 1)), 255).astype("u1")
+    np.save(f"{work}/bremen/{d:%Y%m%d}.tmp.npy", a)
+    os.replace(f"{work}/bremen/{d:%Y%m%d}.tmp.npy", f"{work}/bremen/{d:%Y%m%d}.npy")
+
+
+def bremen(work):
+    """Southern ice of every frame day on a 6.25 km grid, percent, 255 for no value; and the days."""
+    from multiprocessing import Pool
+    def there(d):
+        name = f"{d:%Y}/asi-AMSR2-s3125-{d:%Y%m%d}-v5.4.nc"
+        if os.path.exists(f"{BREMEN_DIR}/{name}"):
+            return True
+        try:
+            return urllib.request.urlopen(urllib.request.Request(f"{BREMEN}/{name}", method="HEAD"), timeout=30).status == 200
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return False
+            raise
+    days = [d for d in frames(ICE_STEP) if d <= END]
+    while not there(days[-1]):
+        days.pop()
+    os.makedirs(f"{work}/bremen", exist_ok=True)
+    todo = [d for d in days if not os.path.exists(f"{work}/bremen/{d:%Y%m%d}.npy")]
+    with Pool(4) as p:
+        p.starmap(_bremen, [(work, d) for d in todo])
+    z = [np.load(f"{work}/bremen/{d:%Y%m%d}.npy", mmap_mode="r") for d in days]
+    empty = [float((a == 255).mean()) for a in z]
+    print("ice south", len(z), "days to", str(days[-1])[:10], "read", len(todo), "no value: median %.3f," % np.median(empty),
+          "more than 0.02 above it:", [(str(d)[:10], round(e, 3)) for d, e in zip(days, empty) if e > np.median(empty) + 0.02], flush=True)
+    return z, days
+
+
 def ice(work):
     import dataclasses
     from scipy.ndimage import distance_transform_edt
     S = context()
     all_ = S.SOURCES.values() if isinstance(S.SOURCES, dict) else S.SOURCES
     g = [s for s in all_ if s.where.endswith("g02202-v6-daily-south")][0]
-    stores = {h: S.open_source(dataclasses.replace(g, where=f"seaice/g02202-v6-daily-{h}")) for h in ("south", "north")}
-    newest = min(ds.time.values[-1] for ds in stores.values())
-    hemi, days = {}, [d for d in frames(ICE_STEP) if np.datetime64(d, "ns") <= newest]
-    want = np.array([np.datetime64(d, "ns") for d in days])
-    for h, crs, x0, y0 in (("south", "EPSG:3412", -3950000, 4350000), ("north", "EPSG:3411", -3850000, 5850000)):
-        f = f"{work}/ice_{h}.npy"
-        have = np.load(f) if os.path.exists(f) else None
-        done = 0 if have is None else min(len(have), len(days))
-        if done < len(days):
-            ds = stores[h]
-            a = ds.cdr_seaice_conc
-            t = np.searchsorted(ds.time.values, want[done:])
-            assert (ds.time.values[t] == want[done:]).all(), "a day is missing from the ice store"
+    south, days = bremen(work)
+    # the north comes from NSIDC; its newest map stands in for the days after it
+    ds = S.open_source(dataclasses.replace(g, where="seaice/g02202-v6-daily-north"))
+    want = np.array([np.datetime64(d, "ns") for d in days if np.datetime64(d, "ns") <= ds.time.values[-1]])
+    f = f"{work}/ice_north.npy"
+    have = np.load(f) if os.path.exists(f) else None
+    done = 0 if have is None else min(len(have), len(want))
+    if done < len(want):
+        a = ds.cdr_seaice_conc
+        t = np.searchsorted(ds.time.values, want[done:])
+        assert (ds.time.values[t] == want[done:]).all(), "a day is missing from the ice store"
+        with ThreadPoolExecutor(4) as ex:
+            z = np.stack(list(ex.map(lambda i: again(lambda: a.isel(time=int(i)).values.astype("f4")), t)))
+        np.save(f, z if have is None else np.concatenate([have[:done], z]))
+    z = np.load(f)[:len(want)]
+    print("ice north", z.shape, "to", str(want[-1])[:10], "all-missing days:",
+          [str(want[i])[:10] for i in range(len(z)) if not np.isfinite(z[i]).any()], flush=True)
+    north = z / (100.0 if np.nanmax(z) > 1.5 else 1.0)
 
-            def day(i):
-                for wait in (2, 5, 15, 30, None):      # the source server drops a connection now and then
-                    try:
-                        return a.isel(time=int(i)).values.astype("f4")
-                    except Exception:
-                        if wait is None:
-                            raise
-                        time.sleep(wait)
-            with ThreadPoolExecutor(4) as ex:
-                z = np.stack(list(ex.map(day, t)))
-            np.save(f, z if have is None else np.concatenate([have[:done], z]))
-        z = np.load(f)[:len(days)]
-        print("ice", h, z.shape, "range", np.nanmin(z), np.nanmax(z), "all-missing days:",
-              [str(days[i])[:10] for i in range(len(z)) if not np.isfinite(z[i]).any()], flush=True)
-        hemi[h] = (z / (100.0 if np.nanmax(z) > 1.5 else 1.0), crs, x0, y0)
-    pos = {}
+    def coarse(k, n):                           # Bremen south, averaged n by n; NaN where no value
+        import warnings
+        a = np.array(south[k])
+        for j in range(k - 1, max(k - 4, -1), -1):      # a missed swath shows the days before
+            a = np.where(a == 255, south[j], a)
+        a = np.where(a == 255, np.nan, a.astype("f4") / 100)
+        h, w = (q // n * n for q in a.shape)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return np.nanmean(a[:h, :w].reshape(h // n, n, w // n, n), axis=(1, 3))
+    pos, step = {}, {}
     for v in VIEWS:
         lon, lat = lonlat(work, v, size(v, 1))
-        for h, (z, crs, x0, y0) in hemi.items():
+        step[v] = max(1, round(2 * VIEWS[v][1] / size(v, 1) / 6250))     # 6.25 km cells to a pixel
+        step[v] = min(step[v], 4)
+        for h, crs, x0, y0, cell in (("south", "EPSG:3976", -3950000, -3950000, 6250 * step[v]), ("north", "EPSG:3411", -3850000, 5850000, 25000)):
             use = (lat < -35) if h == "south" else (lat > 30)
             if use.any():
                 x, y = transform("EPSG:4326", crs, np.where(use, lon, 0), np.where(use, lat, -90 if h == "south" else 90))
-                pos[v, h] = (use, (x - x0) / 25000 - 0.5, (y0 - y) / 25000 - 0.5)
+                pos[v, h] = (use, (x - x0) / cell - 0.5, ((y - y0) if h == "south" else (y0 - y)) / cell - 0.5)
 
     def one(k):
         if (END - days[k]).days > 60 and all(os.path.exists(frame(v, "ice", days[k])) for v in VIEWS):
             return
-        filled = {}
-        for h, (z, *_) in hemi.items():     # land and the pole hole take the nearest value
-            a, src = z[k], k
+        def fill(get, k):                       # land and the pole hole take the nearest value
+            a = get(k)
             while not np.isfinite(a).any():
-                src -= 1; a = z[src]
-            ii = distance_transform_edt(~np.isfinite(a), return_distances=False, return_indices=True)
-            filled[h] = a[tuple(ii)]
+                k -= 1; a = get(k)
+            return a[tuple(distance_transform_edt(~np.isfinite(a), return_distances=False, return_indices=True))]
+        maps = {n: fill(lambda i: coarse(i, n), k) for n in {step[v] for v, h in pos if h == "south"}}
+        arctic = fill(lambda i: north[i], min(k, len(north) - 1))
         for v in VIEWS:
             out = np.zeros((size(v, 1),) * 2)
-            for h in hemi:
+            for h in ("south", "north"):
                 if (v, h) in pos:
                     use, fx, fy = pos[v, h]
-                    ny, nx = filled[h].shape
+                    src = maps[step[v]] if h == "south" else arctic
+                    ny, nx = src.shape
                     inside = use & (fx > -0.5) & (fy > -0.5) & (fx < nx - 0.5) & (fy < ny - 0.5)
-                    out = np.where(inside, np.nan_to_num(bilinear(filled[h], fx, fy, False)), out)
+                    out = np.where(inside, np.nan_to_num(bilinear(src, fx, fy, False)), out)
             save(np.round(out * 250).clip(0, 250).astype("u1"), frame(v, "ice", days[k]), quality=72, method=6)
     with ThreadPoolExecutor(12) as ex:
         list(ex.map(one, range(len(days))))
@@ -324,16 +384,18 @@ def track(work):
     dist = np.r_[0, np.cumsum(np.where(h[j] - h[i] <= 6, km(i, j), 0))]
     keep = np.r_[True, np.floor(h[1:] * 2) != np.floor(h[:-1] * 2)]     # half-hourly
     h, lon, lat, dist = h[keep], lon[keep], lat[keep], dist[keep]
-    z = np.load(f"{work}/ice_south.npy") if os.path.exists(f"{work}/ice_south.npy") else None
+    z, days = bremen(work)
+    x, y = transform("EPSG:4326", "EPSG:3976", lon, lat)
+    c, r = ((x + 3950000) // 6250).astype(int), ((y + 3950000) // 6250).astype(int)
+    k = np.clip(np.round(h / 24 / ICE_STEP).astype(int), 0, len(z) - 1)
     conc = np.zeros(len(h))
-    if z is not None:
-        x, y = transform("EPSG:4326", "EPSG:3412", lon, lat)
-        c, r = ((x + 3950000) // 25000).astype(int), ((4350000 - y) // 25000).astype(int)
-        k = np.clip(np.round(h / 24 / ICE_STEP).astype(int), 0, len(z) - 1)
-        inside = (r >= 0) & (r < z.shape[1]) & (c >= 0) & (c < z.shape[2])
-        conc = np.where(inside, z[k, np.clip(r, 0, z.shape[1] - 1), np.clip(c, 0, z.shape[2] - 1)], 0)
-        conc = conc / (100.0 if np.nanmax(z) > 1.5 else 1.0)
-        conc[h / 24 > (len(z) - 1) * ICE_STEP + 1] = np.nan          # no ice map yet
+    for i in np.flatnonzero((r >= 0) & (r < 1328) & (c >= 0) & (c < 1264)):
+        for n in (0, 1, 2):                     # in port: the nearest cells with a value, within 12 km
+            q = z[k[i]][max(r[i] - n, 0):r[i] + n + 1, max(c[i] - n, 0):c[i] + n + 1]
+            if (q != 255).any():
+                break
+        conc[i] = q[q != 255].mean() / 100 if (q != 255).any() else np.nan
+    conc[h / 24 > (len(z) - 1) * ICE_STEP + 1] = np.nan              # no ice map yet
     # view positions on a 1 degree grid, for the page to place any fix, live ones too
     def place(v, a, b):
         x, y = transform("EPSG:4326", VIEWS[v][0], a, b)
@@ -344,7 +406,7 @@ def track(work):
         g = place(v, a, b)
         g.astype("<f4").tofile(f"{OUT}/{v}/place.bin")
         mid = (g[1:, 1:] + g[:-1, 1:] + g[1:, :-1] + g[:-1, :-1]) / 4
-        far = b[1:, 1:] < -10                     # the transverse view has no limit near Borneo
+        far = b[1:, 1:] < -10                     # the transverse view has no limit at 20.5 E on the equator
         err = np.hypot(*np.moveaxis(mid - place(v, a[1:, 1:] - 0.5, b[1:, 1:] - 0.5), -1, 0))[far] * 2 * VIEWS[v][1] / 1000
         print("place", v, "largest interpolation error south of 10 S, map km: %.2f" % err.max())
     cols = [h, lon, lat, dist, conc]
@@ -371,7 +433,8 @@ def meta(work):
                  if abs(a) < e and abs(b) < e and not (v == "north" and p[2] < 0) and not (v == "south" and p[2] > 0)]
     json.dump({"start": ms(START), "baked": ms(END), "views": {v: {"half": e} for v, (_, e) in VIEWS.items()},
                "cur": {"step": CUR_STEP, "n": count("cur", CUR_STEP), "vmax": VMAX},
-               "ice": {"step": ICE_STEP, "n": count("ice", ICE_STEP), "scale": 250},
+               "ice": {"step": ICE_STEP, "n": count("ice", ICE_STEP), "scale": 250,
+                       "north": len(np.load(f"{work}/ice_north.npy", mmap_mode="r"))},      # frames with their own Arctic map
                "places": pl}, open(f"{OUT}/meta.json", "w"), separators=(",", ":"))
     print("frames", count("cur", CUR_STEP), count("ice", ICE_STEP))
 
