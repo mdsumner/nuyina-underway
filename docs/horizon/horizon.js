@@ -332,8 +332,10 @@ async function names(lat, lon, signal) {
 }
 
 // ---- flat map: printed sheets for Casey and the Windmill Islands, a plain one drawn from the coastline anywhere else ----
-let flat = null;
-const mapReady = openMap($('map'), { onPoint: (e, n, name) => pickGround(e, n, true, name), onName: (i) => pick(i) })
+let flat = null, seenOn = [], bergAt = [];
+// the button only where there are any within about 100 km
+const bergUI = () => { const s = st.site; $('brgs').hidden = !s || !bergAt.some((q) => Math.hypot(q[1] - s.lat, (q[0] - s.lon) * Math.cos(s.lat * Math.PI / 180)) < 0.9); };
+const mapReady = openMap($('map'), { onPoint: (e, n, name, berg) => pickGround(e, n, true, name, berg), onBergs: (j) => { seenOn = j.dates; bergAt = j.bergs; bergUI(); }, onName: (i) => pick(i) })
   .then((m) => { flat = m; }).catch((e) => { $('mapnote').textContent = 'The flat map did not load: ' + e.message; });
 const mapNames = () => st.feats.map((f) => ({ name: f.name, e: f.e, n: f.n, v: f.v, on: f === st.sel, show: f === st.nu || (f.v ? showLab(f) : st.showHid && major(f)), ship: f === st.nu, heading: f.hd }));
 async function drawMap() {
@@ -341,7 +343,7 @@ async function drawMap() {
   $('flat').hidden = !flat; if (!flat) return;
   const s = st.site, plain = !flat.has(s.lat, s.lon);
   flat.scene({ lat: s.lat, lon: s.lon, heading: s.heading, radius: R, names: mapNames(), plain, sea: Math.sqrt(2 * REFF * st.eye), hidden: plain ? null : hiddenGround() });
-  $('sta').hidden = $('shade').hidden = plain; $('key').textContent = plain ? PLAIN + (s.ship ? ' Green: the ship\u2019s last 24 hours.' : '') : SHEET;
+  bergUI(); $('sta').hidden = $('shade').hidden = plain; $('key').textContent = plain ? PLAIN + (s.ship ? ' Green: the ship\u2019s last 24 hours.' : '') : SHEET;
   if (!plain || !s.ship) return;
   track({ start: s.t - 864e5, end: s.t, props: SHIP }).then((d) => { if (st.site === s && d.length) flat.update({ track: d.map((p) => [p.lon, p.lat]) }); }).catch(() => {});
 }
@@ -349,13 +351,17 @@ const SHEET = $('key').textContent, PLAIN = 'Off the printed Casey sheets, so th
 const syncMap = () => flat?.update({ names: mapNames(), point: st.pt && [st.pt.e, st.pt.n] });
 
 // a spot of ground, from the map (turn to face it) or from the view
-function pickGround(e, n, turn, name) {
+function pickGround(e, n, turn, name, berg) {
   const d = Math.hypot(e, n), b = (Math.atan2(e, n) * 180 / Math.PI + 360) % 360, az = b * Math.PI / 180; if (d < 1) return;
   const h = hAt(e, n), a = ang(h, d); let m = -90;
   for (let s = 0; s < NS && RS[s] < d - 30; s++) m = Math.max(m, ang(hAt(RS[s] * Math.sin(az), RS[s] * Math.cos(az)), RS[s]));
   const far = d > R, v = !far && a >= m - 0.02;
   st.sel = null; st.pt = { e, n, b, d, h, v, a: v ? a : Math.max(a, m) };
   $('info').innerHTML = `<b>${name ? esc(name) : far ? 'Beyond the view' : h > 0.3 ? `Ground ${Math.round(h)} m above the sea` : 'Sea or sea ice'}</b> <span class="sub">${far ? (name ? 'beyond the view' : '') : v ? 'in sight' : 'hidden from here'}</span><br>Bearing ${Math.round(b) % 360}&deg; true, ${(d / 1000).toFixed(2)} km away.`; offerStand(e, n);
+  if (berg) {
+    const dm = (t) => new Date(t).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+    $('info').innerHTML = `<b>${esc(name)}</b> <span class="sub">about ${berg[2]} m across</span><br>Bearing ${Math.round(b) % 360}&deg; true, ${(d / 1000).toFixed(2)} km away.<br><span class="sub">In the same place on radar images of ${dm(seenOn[0])} and ${dm(seenOn[1])}, in about ${berg[3]} m of water (${berg[4] ? 'measured' : 'estimated'}). It may have moved since. Not for navigation.</span>`; offerStand(e, n);
+  }
   draw(); syncMap(); if (turn) look(b, true);
 }
 // a button in the info box to look from that spot
@@ -548,6 +554,7 @@ document.querySelectorAll('[data-v]').forEach((b) => b.onclick = async () => { c
 $('hid').onclick = () => { st.showHid = !st.showHid; $('hid').setAttribute('aria-pressed', st.showHid); draw(); syncMap(); };
 $('all').onclick = () => { st.allN = !st.allN; $('all').setAttribute('aria-pressed', st.allN); draw(); syncMap(); };
 $('shade').onclick = () => { const on = $('shade').getAttribute('aria-pressed') !== 'true'; $('shade').setAttribute('aria-pressed', on); flat?.shade(on); };
+$('brgs').onclick = () => { const on = $('brgs').getAttribute('aria-pressed') !== 'true'; $('brgs').setAttribute('aria-pressed', on); flat?.bergs(on); };
 $('sta').onclick = () => flat?.go(CASEY.lat, CASEY.lon, 420);
 $('mi').onclick = () => flat?.zoom(1 / 1.6); $('mo').onclick = () => flat?.zoom(1.6);
 $('brg').addEventListener('change', (e) => { const v = parseFloat(e.target.value); if (!isNaN(v)) look(v, true); });

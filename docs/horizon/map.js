@@ -42,6 +42,18 @@ export async function openMap(cv, opts) {
     far = around.names.map(([name, kind, lon, lat, wet, upto]) => { const [la, lo] = placed(name, lat, lon), [x, y] = toMap.forward([lo, la]); return { name, kind, x, y, wet, upto }; })
       .filter((p) => Math.abs(p.x - x0) < near && Math.abs(p.y - y0) < near);
   }
+  // icebergs that have not moved (scripts/horizon_bergs.py): [lon, lat, m across, depth, measured]
+  let bergs = null, bergOn = true;
+  fetch(new URL('./bergs.json', import.meta.url)).then((r) => r.json()).then((j) => { bergs = j; redraw(); opts.onBergs?.(j); }).catch(() => {});
+  const bergXY = (q) => { const [w, h] = size(), [x, y] = toMap.forward(q); return [w / 2 + (x - view.x) / view.s, h / 2 - (y - view.y) / view.s]; };
+  function drawBergs(w, h) {
+    if (!bergs || !bergOn) return;
+    for (const q of bergs.bergs) {
+      const [x, y] = bergXY(q), r = Math.max(view.s > 400 ? 2.5 : 4.5, q[2] / 2 / view.s); if (x < -r || y < -r || x > w + r || y > h + r) continue;
+      cx.beginPath(); cx.moveTo(x, y - r); cx.lineTo(x + r, y); cx.lineTo(x, y + r); cx.lineTo(x - r, y); cx.closePath();
+      cx.fillStyle = '#fff'; cx.fill(); cx.strokeStyle = '#6a3d9a'; cx.lineWidth = view.s > 400 ? 1 : 1.6; cx.stroke();
+    }
+  }
   const REACH = 4e5;
   let put = [];
   function plain(w, h) {
@@ -159,6 +171,7 @@ export async function openMap(cv, opts) {
       cx.save(); cx.translate(x, y); cx.rotate(Math.atan2(u - x, y - v)); cx.beginPath(); cx.moveTo(0, -l); cx.quadraticCurveTo(b, -(l + t) / 2, b, -t); cx.lineTo(b, l); cx.lineTo(-b, l); cx.lineTo(-b, -t); cx.quadraticCurveTo(-b, -(l + t) / 2, 0, -l); cx.closePath();
       cx.fillStyle = fill; cx.fill(); cx.strokeStyle = edge; cx.lineWidth = 2; cx.stroke(); cx.restore();
     };
+    if (!close) drawBergs(w, h);
     for (const p of sc.names) {
       if (!p.show && !p.on) continue;
       if (p.ship && p.heading != null) { ship(p.e, p.n, p.heading, p.v ? '#c1121f' : '#fff', p.on ? '#10131a' : p.v ? '#fff' : '#c1121f'); continue; }
@@ -214,7 +227,9 @@ export async function openMap(cv, opts) {
     const [x, y] = pos(e); let hit = -1, best = 14;
     sc.names.forEach((p, i) => { if (!p.show && !p.on) return; const [a, b] = scr(p.e, p.n), d = Math.hypot(a - x, b - y); if (d < best) { best = d; hit = i; } });
     const t = hit < 0 && sc.plain && put.find(({ b }) => x > b[0] && x < b[2] && y > b[1] && y < b[3]);
-    if (hit >= 0 || t?.i >= 0) opts.onName(hit >= 0 ? hit : t.i);
+    let berg = null, bd = 11; if (bergs && bergOn && hit < 0 && !t && !(near && !sc.plain && view.s < 1.5)) for (const q of bergs.bergs) { const [a, b] = bergXY(q), d = Math.hypot(a - x, b - y) - q[2] / 2 / view.s; if (d < bd) { bd = d; berg = q; } }
+    if (berg) opts.onPoint(...local(...bergXY(berg)), 'Iceberg, probably aground', berg);
+    else if (hit >= 0 || t?.i >= 0) opts.onName(hit >= 0 ? hit : t.i);
     else if (t) opts.onPoint(...local(w2(t.p.x, 0), w2(t.p.y, 1)), t.p.name);
     else opts.onPoint(...local(x, y));
   });
@@ -235,6 +250,7 @@ export async function openMap(cv, opts) {
     // centre on a place, w metres across the shorter side
     go(lat, lon, w) { [view.x, view.y] = toMap.forward([lon, lat]); view.s = w / Math.max(300, Math.min(...size())); clamp(); redraw(); },
     look(b, half) { look = [b, half]; redraw(); },
+    bergs(on) { bergOn = on; redraw(); },
     shade(on) { shade = on; redraw(); },
     toLonLat(e, n) { const f = sc.f; return toMap.inverse([f.x0 + f.a * e + f.c * n, f.y0 + f.b * e + f.d * n]); },
     screen: scr,

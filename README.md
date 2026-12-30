@@ -165,6 +165,8 @@ The landing page for everything Nuyina underway is
   its heading (`docs/horizon/nuyina.js`).
   Away from the printed Casey sheets the flat map is a plain one, coastline and
   place names, from `docs/horizon/around.json` (`scripts/horizon_around.py`).
+  Icebergs probably aground are in `docs/horizon/bergs.json`, made by hand with
+  `scripts/horizon_bergs.py` from a casey-ice comparison of two NISAR images.
   Gazetteer positions found to be wrong are corrected in `docs/horizon/fix.js`.
   Near Casey it has a linked flat map and reads small copies kept in the
   repository, about 1.6 MB for a first view: `scripts/casey_sheets.py` cuts the
