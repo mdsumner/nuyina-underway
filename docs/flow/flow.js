@@ -8,6 +8,7 @@ import { positions, voyages as listVoyages } from '../map/js/underway.js';
 const $ = (id) => document.getElementById(id);
 const DAY = 864e5, HOUR = 24, HOUR_MS = 36e5;
 const STEPS = 40, TAIL = 13, SEG = 10, LIFE = 4.5;   // a streak: steps lived, steps drawn, pieces, seconds
+const SEEDS = 64, EDGE = 40;                         // seeds a tile, pixels past the pane still seeded
 const RATE = 2.4;                                    // days a second
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -91,10 +92,11 @@ void main(){
 // FLOW draws the ribbon from them.
 const PATH_VS = `#version 300 es
 precision highp float; precision highp sampler2D;
-uniform vec2 uCentre; uniform float uPx, uTile, uTime; ${FIELD}
+uniform vec2 uCentre, uSize; uniform ivec4 uTiles; uniform int uLevel, uEach; uniform float uPx, uShare, uTime; uniform sampler2D uSizes; ${FIELD}
+float size;                                       // map units a pixel, for this streak
 out vec4 o0; out vec4 o1; out vec4 o2; out vec4 o3; out vec4 o4; out vec4 o5;
 uvec3 pcg(uvec3 v){ v = v*1664525u+1013904223u; v.x+=v.y*v.z; v.y+=v.z*v.x; v.z+=v.x*v.y; v ^= v>>16u; v.x+=v.y*v.z; v.y+=v.z*v.x; v.z+=v.x*v.y; return v; }
-vec2 stepOf(vec2 p){ vec2 w = current(p); float s = length(w); return s < 0.004 ? vec2(0) : w / s * pow(s, 0.7) * 3.6 * uPx; }
+vec2 stepOf(vec2 p){ vec2 w = current(p); float s = length(w); return s < 0.004 ? vec2(0) : w / s * pow(s, 0.7) * 3.6 * size; }
 // on to step number "to"; at a coast or the map's edge the streak stops where it is
 void walk(inout vec2 p, inout vec2 d, inout int n, int to){
   for (int i = 0; i < ${STEPS}; i++) {
@@ -105,18 +107,27 @@ void walk(inout vec2 p, inout vec2 d, inout int n, int to){
   }
 }
 void main(){
-  o0 = o1 = o2 = o3 = o4 = o5 = vec4(0);          // o5.z: how visible the streak is, 0 for none
-  float phase = float(pcg(uvec3(gl_VertexID, 7, 3)).x) / 4294967295.0;
+  o0 = o1 = o2 = o3 = o4 = o5 = vec4(0);          // o5.z: how visible the streak is, 0 for none; o5.w: its size
+  // which seed: number j of a tile, always the same one for the same piece of map
+  int j = gl_VertexID % uEach, t = gl_VertexID / uEach, side = 1 << uLevel;
+  float shown = clamp((uShare * 1.2 - (float(j) + 0.5) / ${SEEDS.toFixed(1)}) / 0.2, 0.0, 1.0);
+  if (shown <= 0.0) return;
+  ivec2 at = uTiles.xy + ivec2(t % uTiles.z, t / uTiles.z), id = at & (side - 1);
+  uvec2 seed = uvec2(id.x + id.y * 4096, uLevel * 1024 + j);
+  float phase = float(pcg(uvec3(seed, 0)).x) / 4294967295.0;
   float life = uTime / ${LIFE.toFixed(1)} + phase, age = fract(life);
-  vec2 h = vec2(pcg(uvec3(gl_VertexID, uint(floor(life)), 11)).xy) / 4294967295.0;
-  vec2 lo = uCentre - uTile * 0.5, p = lo + mod(h * uTile - lo, uTile);
-  if (off(p, 0.002) || texture(uLand, on(p)).r > 0.3) return;
+  vec2 h = vec2(pcg(uvec3(seed, uint(floor(life)) + 1u)).xy) / 4294967295.0, p = (vec2(at) + h) / float(side);
+  vec2 away = abs(p - uCentre) / uPx - uSize * 0.5;
+  if (max(away.x, away.y) > ${EDGE.toFixed(1)} || off(p, 0.002) || texture(uLand, on(p)).r > 0.3) return;
+  // it keeps the size it was born with, so zooming does not move it along its path
+  int born = int(floor((floor(life) - phase) * ${(LIFE * 16).toFixed(1)}));
+  size = clamp(texelFetch(uSizes, ivec2(born & 127, 0), 0).r, uPx * 0.5, uPx * 2.0);
   vec2 d = stepOf(p); if (d == vec2(0)) return;
   // written out point by point: arrays indexed in a loop leave points unset on some phones
   float head = age * ${STEPS.toFixed(1)}, s; int n = 0;
 ${Array.from({ length: SEG + 1 }, (_, k) => `  s = max(0.0, head - ${((1 - k / SEG) * TAIL).toFixed(4)}); walk(p, d, n, int(s)); vec2 p${k} = p + d * (s - float(n));`).join('\n')}
   o0 = vec4(p0, p1); o1 = vec4(p2, p3); o2 = vec4(p4, p5); o3 = vec4(p6, p7); o4 = vec4(p8, p9);
-  o5 = vec4(p10, smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.82, 1.0, age)), 0);
+  o5 = vec4(p10, smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.82, 1.0, age)) * shown, size);
 }`;
 const FLOW_VS = `#version 300 es
 precision highp float; precision highp sampler2D;
@@ -129,7 +140,7 @@ void main(){
   gl_Position = vec4(2,2,2,1); vC = vec4(0);
   if (a5.z <= 0.0) return;
   // no current draws a piece this long: a streak with one has a bad point
-  float far = 12.0 * uPx;
+  float far = 12.0 * a5.w;
   if (gap(a0) > far || gap(a1) > far || gap(a2) > far || gap(a3) > far || gap(a4) > far || distance(a0.zw, a1.xy) > far || distance(a1.zw, a2.xy) > far
     || distance(a2.zw, a3.xy) > far || distance(a3.zw, a4.xy) > far || distance(a4.zw, a5.xy) > far) return;
   int k = gl_VertexID >> 1; float f = float(k) / ${SEG.toFixed(1)}, side = float(gl_VertexID & 1) * 2.0 - 1.0;
@@ -299,6 +310,33 @@ function blur({ view, w, h }) {
   const wide = 2 * meta.views[view].half / 1000, km = wide * HOME[view].span / Math.min(w, h), cell = wide / (view === 'transverse' ? 1536 : 1024);
   return Math.max(0, Math.log2(Math.max(1, Math.min(4.5 * (km - 34), 2.2 * km)) / cell));
 }
+// Seeds are fixed to the map in square tiles, each level half the size of the one
+// before. Coarse levels are always there; zooming in fades finer ones in between
+// their streaks and zooming out fades them away, so none is ever swapped for another.
+function levels(p, u) {
+  const c = cams[p.view], out = [], wrap = wraps(p.view);
+  const dense = Math.min(1 / 120, MOST * 0.45 / (p.w * p.h)) * thin / (u * u);   // streaks a square map unit
+  for (let k = 0, sum = 0; k < 12 && sum < dense; k++) {
+    const side = 2 ** k, share = (dense - sum) / (SEEDS * side * side);
+    const span = (mid, len, all) => { const r = (len / 2 + EDGE) * u, a = Math.floor((mid - r) * side), b = Math.floor((mid + r) * side); return all ? [a, b] : [Math.max(0, a), Math.min(side - 1, b)]; };
+    const [x, x1] = span(c.x, p.w, false), [y, y1] = span(c.y, p.h, wrap);
+    out.push({ k, share, x, y, nx: Math.max(0, x1 - x + 1), ny: Math.max(0, y1 - y + 1), each: Math.min(SEEDS, Math.ceil(share * 1.2 * SEEDS)) });
+    sum += SEEDS * side * side;
+  }
+  return out;
+}
+// the zoom over the last 8 seconds, in sixteenths, for the size a streak was born with
+const past = {};
+function sizes(view, u, clock) {
+  const now = Math.floor(clock * 16), e = past[view] ??= { at: -1e9, v: new Float32Array(128), tex: gl.createTexture() };
+  gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, e.tex);
+  if (now === e.at && !calm) return e.tex;
+  if (calm || now - e.at > 16) e.v.fill(u); else while (e.at < now) e.v[++e.at & 127] = u;
+  e.at = now;
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, 128, 1, 0, gl.RED, gl.FLOAT, e.v);
+  for (const q of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, q, gl.NEAREST);
+  return e.tex;
+}
 function drawPane(p, f, clock) {
   const c = cams[p.view], u = px(p);
   gl.viewport(p.x * dpr, (H - p.y - p.h) * dpr, p.w * dpr, p.h * dpr);
@@ -310,14 +348,19 @@ function drawPane(p, f, clock) {
   gl.uniform1f(mapP.u.uPx, u / dpr); gl.uniform1f(mapP.u.uGlow, { lines: 0, speed: 0.95, both: 0.6 }[state.flow]);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   if (state.flow === 'speed') return;
-  // seeds repeat on a square tile a little larger than the pane, fixed to the map
-  const tile = 2 ** (Math.ceil(Math.log2(Math.max(p.w, p.h) * u * 1.05) * 2) / 2);
-  const n = Math.round(Math.min((tile / u) ** 2 / 120, W < 700 ? 6500 : MOST) * thin);
   gl.useProgram(pathP.p); bind(pathP, f);
-  gl.uniform2f(pathP.u.uCentre, c.x, c.y); gl.uniform1f(pathP.u.uPx, u); gl.uniform1f(pathP.u.uLod, blur(p)); gl.uniform1f(pathP.u.uTile, tile); gl.uniform1f(pathP.u.uTime, clock);
+  gl.uniform2f(pathP.u.uCentre, c.x, c.y); gl.uniform1f(pathP.u.uPx, u); gl.uniform1f(pathP.u.uLod, blur(p)); gl.uniform2f(pathP.u.uSize, p.w, p.h); gl.uniform1f(pathP.u.uTime, clock);
+  gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, sizes(p.view, u, clock)); gl.uniform1i(pathP.u.uSizes, 6);
+  let n = 0;
   gl.enable(gl.RASTERIZER_DISCARD);
   gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, feedback); gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, points);
-  gl.beginTransformFeedback(gl.POINTS); gl.drawArrays(gl.POINTS, 0, n); gl.endTransformFeedback();
+  gl.beginTransformFeedback(gl.POINTS);
+  for (const l of levels(p, u)) {
+    const c = Math.min(l.nx * l.ny * l.each, MOST - n); if (c <= 0) break;
+    gl.uniform4i(pathP.u.uTiles, l.x, l.y, l.nx, l.ny); gl.uniform1i(pathP.u.uLevel, l.k); gl.uniform1i(pathP.u.uEach, l.each); gl.uniform1f(pathP.u.uShare, l.share);
+    gl.drawArrays(gl.POINTS, 0, c); n += c;
+  }
+  gl.endTransformFeedback();
   gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null); gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
   gl.disable(gl.RASTERIZER_DISCARD);
   gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
