@@ -369,7 +369,7 @@ let ctl = null;
 async function load(site) {
   ctl?.abort(); ctl = new AbortController(); const sg = ctl.signal;
   st.site = site; st.geo = frame(site.lat, site.lon); st.dem = null; st.sel = null; st.pt = null; st.nu = null; $('moved').hidden = true;
-  st.cam = site.cam ?? null; $('fade').hidden = !st.cam; zoomUI(); st.eye = site.eye ?? (+$('eye').value || 20);
+  st.cam = site.cam ?? null; camUI(!!st.cam); $('fade').hidden = !st.cam; zoomUI(); st.eye = site.eye ?? (+$('eye').value || 20);
   history.replaceState(null, '', site.ship ? location.pathname : `?lat=${site.lat.toFixed(5)}&lon=${site.lon.toFixed(5)}`);
   $('where').textContent = site.label; $('hdg').textContent = ''; $('info').textContent = TAP; $('back').hidden = !!site.ship;
   const known = site.ship || site.cam || Date.now() - asked > CHECK ? null : last, wait = site.ship || site.cam || known ? null : askShip();
@@ -382,7 +382,7 @@ async function load(site) {
     visibility(); placeShip(known);
     await redrawAll(); if (sg.aborted) return;
     tell();
-    const b = site.face ?? facing(site); look(b);
+    const b = (typeof site.face === 'function' ? site.face() : site.face) ?? facing(site); look(b);
     await drawMap(); onScroll();
     const p = await wait; if (sg.aborted || !placeShip(p)) return;   // the ship comes in when its position does: turn to it unless you have looked elsewhere
     const c = centre(); draw(); syncMap(); if (site.face == null && st.nu?.v && Math.abs((c - b + 540) % 360 - 180) < 1) look(st.nu.b, true);
@@ -513,7 +513,7 @@ function onScroll() {
   $('ctrl').textContent = t; seat();
   flat?.look(c, pano.clientWidth / 2 / ppd());
 }
-pano.addEventListener('scroll', () => { slid = performance.now(); onScroll(); }, { passive: true });
+pano.addEventListener('scroll', () => { slid = performance.now(); onScroll(); settle(); }, { passive: true });
 
 function pick(i) { const f = st.feats[i]; st.sel = f; st.pt = null; about(f); draw(); syncMap(); look(f.b, true); }
 function about(f) {
@@ -570,12 +570,12 @@ function showShip(p, face) {
 const where = (p) => `${Math.abs(p.lat).toFixed(4)}\u00b0S ${Math.abs(p.lon).toFixed(4)}\u00b0${p.lon < 0 ? 'W' : 'E'}`;
 const shipLabel = (p) => `${p.rx ? "Nuyina's own position" : 'Last public Nuyina position'}: ${where(p)}, at ${clock(p.t)}.`;
 
-async function loadShip() {
+async function loadShip(rel) {                 // rel: degrees off the bow to look, if not the usual way
   if (!near?.fix()) say('Asking the AAD GeoServer for the last public Nuyina position...');
   try {
     const p = await shipNow();
     if (p?.lat == null || p.lon == null) throw new Error('no position');
-    showShip(p);
+    showShip(p, rel == null || p.heading == null ? undefined : p.heading + rel);
   } catch (e) { say('Could not get the ship position: ' + e.message); }
 }
 
@@ -628,7 +628,7 @@ function offer(p, d) {
   fresh = { ...p, d }; $('moved').hidden = d < Math.max(FAR, 2 * told); if ($('moved').hidden) return;
   $('movedt').textContent = `The ship has moved ${d < 1000 ? `${Math.round(d / 10) * 10} m` : `${(d / 1000).toFixed(1)} km`} since this view was drawn.`;
 }
-$('upd').onclick = () => (st.cam ? showCam(st.cam.which) : showShip(fresh, centre()));
+$('upd').onclick = () => (st.cam ? showCam(st.cam.which, centre) : showShip(fresh, centre()));
 $('later').onclick = () => { told = fresh.d; $('moved').hidden = true; };
 setInterval(checkShip, 10e3);                  // asks only once CHECK has passed, or sooner of a source nearer by
 document.addEventListener('visibilitychange', checkShip);
@@ -643,8 +643,8 @@ document.addEventListener('visibilitychange', checkShip);
 // the middle of the picture is f (t + k t^3) pixels out, in a frame 3072 wide.
 const CAMS = 'https://data.aad.gov.au/voyagedata/api/webcams/';
 const CAM = {
-  fwd: { name: 'fore', off: 0.57, tilt: 6.03, roll: 0.99, f: 1816, k: -0.008, along: 25, eye: 25, low: 21 },
-  aft: { name: 'aft', off: 180.22, tilt: -1.33, roll: -0.18, f: 1965, k: -0.208, along: -40, eye: 20, low: 27.5 },
+  fwd: { name: 'bow', off: 0.57, tilt: 6.03, roll: 0.99, f: 1816, k: -0.008, along: 25, eye: 25, low: 21 },
+  aft: { name: 'stern', off: 180.22, tilt: -1.33, roll: -0.18, f: 1965, k: -0.208, along: -40, eye: 20, low: 27.5 },
 };
 // the part of a frame that shows in the view, as a strip of true bearings and angles: degrees across, and
 // above the horizon. Below it: low, as far as the frame goes
@@ -688,8 +688,26 @@ async function shipAt(t, back) {
   if (!p) throw new Error('no ship position for the time of the picture');
   return p;
 }
-async function showCam(which) {
-  const c = CAM[which], my = ++nav, bs = document.querySelectorAll('[data-cam]'); bs.forEach((b) => { b.disabled = true; });
+// The webcam is on or off; which of the two cameras follows the way you face. They are 65 m apart on the ship, so the
+// view is drawn again from the other one when you have turned past the beam and stopped there.
+const off180 = (a, b) => (a - b + 540) % 360 - 180;
+const camUI = (on) => $('cam').setAttribute('aria-pressed', on);
+const kept = {}, missed = {};                  // each camera's last public picture, as it came; when one last failed
+let still = 0, busy = 0;                       // busy: the view a camera picture is being fetched for
+function settle() { clearTimeout(still); if (st.cam) still = setTimeout(swap, 300); }
+function swap() {
+  const c = st.cam; if (!c || !c.cv.isConnected || busy || Math.abs(off180(centre(), c.b)) < 100) return;
+  const to = c.which === 'fwd' ? 'aft' : 'fwd'; if (Date.now() - (missed[to] ?? 0) > CHECK) showCam(to, centre);
+}
+$('cam').onclick = () => {
+  if (busy && !st.cam) { nav++; busy = 0; camUI(false); if (st.dem) tell(); return; }   // changed your mind before it came
+  if (st.cam) { nav++; busy = 0; clearTimeout(still); camUI(false); return loadShip(off180(centre(), st.site.heading)); }
+  const hd = st.site?.ship ? st.site.heading : null, b = centre(), which = hd != null && Math.abs(off180(b, hd)) > 90 ? 'aft' : 'fwd';
+  showCam(which, hd != null && Math.abs(off180(b, hd + CAM[which].off)) < ACROSS / 2 ? (p) => p.heading + off180(b, hd) : null);   // the picture is older than the position: she may have turned since
+};
+// face: gives the bearing to look along, once the view is drawn, from the ship's record then; else the middle of the picture
+async function showCam(which, face) {
+  const c = CAM[which], my = ++nav, was = st.cam; busy = my; camUI(true);
   try {
     if (near) say(`Fetching the ${c.name} camera picture...`);
     const n = await near?.picture(which, () => say('If your browser asks whether this page may reach the local network, allow it.')); let im = n?.im, t = n?.t ?? Date.now(), p;
@@ -698,7 +716,8 @@ async function showCam(which) {
       say(`Fetching the latest ${c.name} camera picture, about 0.5 MB...`);
       const ok = (r) => { if (!r.ok) throw new Error(`the camera server said ${r.status}`); return r; };
       const { timestamp: s } = await ok(await fetch(`${CAMS}${which}/latest?format=json`)).json(); t = s * 1000;
-      [p, im] = await Promise.all([shipAt(t, 5), fetch(`${CAMS}${which}/${s}`).then(ok).then((r) => r.blob()).then((b) => createImageBitmap(b))]);
+      const k = kept[which]?.s === s ? kept[which] : { s };
+      [p, im] = await Promise.all([k.p ?? shipAt(t, 5), k.blob ?? fetch(`${CAMS}${which}/${s}`).then(ok).then((r) => r.blob())]).then(async ([q, b]) => { const i = await createImageBitmap(b); kept[which] = { s, p: q, blob: b }; return [q, i]; });
     }
     if (nav !== my) return;
     const cv = document.createElement('canvas'); cv.className = 'cam'; cv.style.cssText = 'position:absolute;pointer-events:none'; straighten(im, c, p, cv);
@@ -706,11 +725,11 @@ async function showCam(which) {
     const h = p.heading * Math.PI / 180, lat = p.lat + c.along * Math.cos(h) / 111320, lon = p.lon + c.along * Math.sin(h) / 111320 / Math.cos(p.lat * Math.PI / 180);
     $('lat').value = lat.toFixed(5); $('lon').value = lon.toFixed(5); told = 0;
     const cam = { cv, b: (p.heading + c.off) % 360, op: 1, which, low: c.low, p }, live = n && min < 1.5;
-    await load({ lat, lon, heading: p.heading, face: cam.b, eye: c.eye, cam, label: live ? camLive(c, p)
+    await load({ lat, lon, heading: p.heading, face: face ? () => face(p) : cam.b, eye: c.eye, cam, label: live ? camLive(c, p)
       : `The ship's ${c.name} camera${n && !n.t ? ', time not given' : ` ${ago}, at ${clock(t)}`}. Nuyina was at ${where(p)}, heading ${Math.round(p.heading) % 360}\u00b0${Math.abs(p.t - t) > 90e3 ? `, by its record of ${clock(p.t, false)}` : ''}.` });
     if (live && st.cam === cam) { setHeading(p); renew(cam); }
-    if (whole()) pano.parentNode.scrollIntoView({ block: 'nearest', behavior: 'smooth' });   // all of it on the screen, if it fits
-  } catch (e) { if (nav === my) say('Could not show the camera picture: ' + e.message); } finally { bs.forEach((b) => { b.disabled = false; }); }
+    if (whole() && !was) pano.parentNode.scrollIntoView({ block: 'nearest', behavior: 'smooth' });   // all of it on the screen, if it fits
+  } catch (e) { missed[which] = Date.now(); if (nav === my) { say(`Could not show the ${c.name} camera picture: ${e.message}`); camUI(!!st.cam); } } finally { if (busy === my) busy = 0; }
 }
 const camLive = (c, p) => `The ship's ${c.name} camera, renewed every second. Nuyina is at ${where(p)}.`;
 
@@ -733,7 +752,6 @@ async function renew(me) {
     gap = Math.max(1000 - (performance.now() - t0), 2 * (performance.now() - t1));   // a slow device gets time for other things
   }
 }
-document.querySelectorAll('[data-cam]').forEach((b) => b.onclick = () => showCam(b.dataset.cam));
 $('fade').onclick = () => { const o = [1, 0.5, 0], c = st.cam; if (!c) return; c.op = o[(o.indexOf(c.op) + 1) % 3]; seat(); };
 
 // ---- photos (kept in this browser only) ----

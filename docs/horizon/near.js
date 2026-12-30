@@ -69,7 +69,7 @@ export function open(hash, gone) {
 
   line.innerHTML = '<span></span> <button>Forget it</button>'; document.querySelector('main').append(line);
   const show = () => {
-    line.firstChild.textContent = `${odd}This browser has a nearer source, kept only here. Position: ${pos}. ${[['fwd', 'Fore'], ['aft', 'Aft']].map(([k, n]) => `${n} picture: ${pics[k] ?? (to[k] ? 'not tried yet' : 'not given')}.`).join(' ')}${
+    line.firstChild.textContent = `${odd}This browser has a nearer source, kept only here. Position: ${pos}. ${[['fwd', 'Bow'], ['aft', 'Stern']].map(([k, n]) => `${n} picture: ${pics[k] ?? (to[k] ? 'not tried yet' : 'not given')}.`).join(' ')}${
       { prompt: ' If it asks whether this page may reach the local network, allow it.', denied: ' It is set to keep this page off the local network: that can be changed in the site settings, beside the address.' }[may] ?? ''}`;
   };
   const look = async () => { may = await asks(); show(); return may; };
