@@ -163,6 +163,9 @@ The landing page for everything Nuyina underway is
   marks follow it, and once it has moved 50 m an update of the view is offered.
   From anywhere else within 20 km the ship is drawn in the view, to size and on
   its heading (`docs/horizon/nuyina.js`).
+  Away from the printed Casey sheets the flat map is a plain one, coastline and
+  place names, from `docs/horizon/around.json` (`scripts/horizon_around.py`).
+  Gazetteer positions found to be wrong are corrected in `docs/horizon/fix.js`.
   Near Casey it has a linked flat map and reads small copies kept in the
   repository, about 1.6 MB for a first view: `scripts/casey_sheets.py` cuts the
   AADC 1:50,000 sheets (GeoTIFFs from casey-ice) into tiles,

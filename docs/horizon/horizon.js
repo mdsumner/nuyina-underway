@@ -8,6 +8,7 @@
 import proj4 from 'proj4';
 import { latest, track } from '../map/js/underway.js';
 import { openMap } from './map.js';
+import { placed } from './fix.js';
 import { keep } from './keep.js';
 import { faces, MAST, MID } from './nuyina.js';
 
@@ -322,34 +323,39 @@ async function gazetteer(lat, lon, signal) {
 async function names(lat, lon, signal) {
   const g = st.geo, out = [];
   for (const p of await gazetteer(lat, lon, signal)) {
-    const [x, y] = toPS.forward([+p.longitude, +p.latitude]), [e, n] = toLocal(g, x, y), d = Math.hypot(e, n);
+    const [plat, plon, how] = placed(p.place_name_mapping, +p.latitude, +p.longitude), [x, y] = toPS.forward([plon, plat]), [e, n] = toLocal(g, x, y), d = Math.hypot(e, n);
     if (d > R) continue;
     out.push({ name: p.place_name_mapping, t: p.feature_type_name || 'Feature', e, n, d, b: (Math.atan2(e, n) * 180 / Math.PI + 360) % 360,
-      alt: p.altitude, up: p.up, nar: (p.narrative || '').slice(0, 400) });
+      alt: p.altitude, up: p.up, nar: (how + (p.narrative || '')).slice(0, 400) });
   }
   return out;
 }
 
-// ---- flat map (Casey and the Windmill Islands only) ----
+// ---- flat map: printed sheets for Casey and the Windmill Islands, a plain one drawn from the coastline anywhere else ----
 let flat = null;
-const mapReady = openMap($('map'), { onPoint: (e, n) => pickGround(e, n, true), onName: (i) => pick(i) })
+const mapReady = openMap($('map'), { onPoint: (e, n, name) => pickGround(e, n, true, name), onName: (i) => pick(i) })
   .then((m) => { flat = m; }).catch((e) => { $('mapnote').textContent = 'The flat map did not load: ' + e.message; });
-const mapNames = () => st.feats.map((f) => ({ e: f.e, n: f.n, v: f.v, on: f === st.sel, show: f === st.nu || (f.v ? showLab(f) : st.showHid && major(f)), ship: f === st.nu, heading: f.hd }));
+const mapNames = () => st.feats.map((f) => ({ name: f.name, e: f.e, n: f.n, v: f.v, on: f === st.sel, show: f === st.nu || (f.v ? showLab(f) : st.showHid && major(f)), ship: f === st.nu, heading: f.hd }));
 async function drawMap() {
   await mapReady;
-  const s = st.site, on = !!flat && flat.has(s.lat, s.lon); $('flat').hidden = !on; if (!on) return;
-  flat.scene({ lat: s.lat, lon: s.lon, heading: s.heading, radius: R, names: mapNames(), hidden: hiddenGround() });
+  $('flat').hidden = !flat; if (!flat) return;
+  const s = st.site, plain = !flat.has(s.lat, s.lon);
+  flat.scene({ lat: s.lat, lon: s.lon, heading: s.heading, radius: R, names: mapNames(), plain, sea: Math.sqrt(2 * REFF * st.eye), hidden: plain ? null : hiddenGround() });
+  $('sta').hidden = $('shade').hidden = plain; $('key').textContent = plain ? PLAIN + (s.ship ? ' Green: the ship\u2019s last 24 hours.' : '') : SHEET;
+  if (!plain || !s.ship) return;
+  track({ start: s.t - 864e5, end: s.t, props: SHIP }).then((d) => { if (st.site === s && d.length) flat.update({ track: d.map((p) => [p.lon, p.lat]) }); }).catch(() => {});
 }
+const SHEET = $('key').textContent, PLAIN = 'Off the printed Casey sheets, so this is a plain map: coastline and place names, north up. Tap it to face that spot. Red: the slice on show. Dashed: how far off the sea\u2019s horizon is; taller things show from further away.';
 const syncMap = () => flat?.update({ names: mapNames(), point: st.pt && [st.pt.e, st.pt.n] });
 
 // a spot of ground, from the map (turn to face it) or from the view
-function pickGround(e, n, turn) {
+function pickGround(e, n, turn, name) {
   const d = Math.hypot(e, n), b = (Math.atan2(e, n) * 180 / Math.PI + 360) % 360, az = b * Math.PI / 180; if (d < 1) return;
   const h = hAt(e, n), a = ang(h, d); let m = -90;
   for (let s = 0; s < NS && RS[s] < d - 30; s++) m = Math.max(m, ang(hAt(RS[s] * Math.sin(az), RS[s] * Math.cos(az)), RS[s]));
   const far = d > R, v = !far && a >= m - 0.02;
   st.sel = null; st.pt = { e, n, b, d, h, v, a: v ? a : Math.max(a, m) };
-  $('info').innerHTML = `<b>${far ? 'Beyond the view' : h > 0.3 ? `Ground ${Math.round(h)} m above the sea` : 'Sea or sea ice'}</b> <span class="sub">${far ? '' : v ? 'in sight' : 'hidden from here'}</span><br>Bearing ${Math.round(b) % 360}&deg; true, ${(d / 1000).toFixed(2)} km away.`; offerStand(e, n);
+  $('info').innerHTML = `<b>${name ? esc(name) : far ? 'Beyond the view' : h > 0.3 ? `Ground ${Math.round(h)} m above the sea` : 'Sea or sea ice'}</b> <span class="sub">${far ? (name ? 'beyond the view' : '') : v ? 'in sight' : 'hidden from here'}</span><br>Bearing ${Math.round(b) % 360}&deg; true, ${(d / 1000).toFixed(2)} km away.`; offerStand(e, n);
   draw(); syncMap(); if (turn) look(b, true);
 }
 // a button in the info box to look from that spot
@@ -548,7 +554,7 @@ $('brg').addEventListener('change', (e) => { const v = parseFloat(e.target.value
 $('eye').addEventListener('change', async (e) => {
   const v = parseFloat(e.target.value); if (!(v > 0 && v < 2000) || !st.dem) return;
   const c = centre(); st.eye = v; setEye(); visibility(); placeShip(last); st.pt = null; if (st.sel) about(st.sel); else $('info').textContent = TAP;
-  await redrawAll(); tell(); look(c); flat?.update({ names: mapNames(), hidden: hiddenGround(), point: null });
+  await redrawAll(); tell(); look(c); flat?.update({ names: mapNames(), hidden: flat.has(st.site.lat, st.site.lon) ? hiddenGround() : null, sea: Math.sqrt(2 * REFF * st.eye), point: null });
 });
 let nav = 0;               // counts the views asked for: a camera picture that comes in after a later one is dropped
 $('ship').onclick = $('back').onclick = () => { nav++; loadShip(); };
