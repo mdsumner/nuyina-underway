@@ -1,7 +1,7 @@
 # nuyina-underway
 
 Nuyina underway data pipeline: fetches from the AAD GeoServer WFS and caches
-Parquet on this repo's v0.0.1 release, updated every 6 hours.
+Parquet on this repo's v0.0.1 release, updated every hour.
 
 ## Data Access
 

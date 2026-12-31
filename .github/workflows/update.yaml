@@ -8,7 +8,7 @@ name: Update Underway Data
 
 on:
   schedule:
-    - cron: '0 */6 * * *'
+    - cron: '7 * * * *'      # hourly, off the top of the hour, when GitHub's queue is longest
     - cron: '30 3 * * 0'   # weekly: also rebuild the monolith
   workflow_dispatch:
     inputs:
