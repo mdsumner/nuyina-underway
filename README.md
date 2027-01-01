@@ -183,5 +183,15 @@ The landing page for everything Nuyina underway is
   again if a camera is moved. The ship's roll and pitch for the minute of each
   picture come from the WFS.
 
+- `docs/conditions/` here: current values and short traces, at
+  <https://mdsumner.github.io/nuyina-underway/conditions/>. A page per family
+  (air, wind, sky and light, sea, ship) and one to pick your own, over the last
+  hour to 7 days; `#plot/6h/temp,wind` in the address is a plot to share. Reads
+  the live WFS in the browser: about a day of minutes at first, kept there, then
+  only what is new each minute. Columns, believable limits and charts are the
+  lists `COLS` and `CHARTS` in `docs/conditions/data.js`. The feed states no
+  units: wind in m/s and ship's speed in knots were checked against the ship's
+  own movement (true against relative wind, December 2026).
+
 Archived and folded: nuyina-proximal (now `docs/proximal/` in
 nuyina-underway), nuyina.envdata (now `envdata/` in nuyina.underway).

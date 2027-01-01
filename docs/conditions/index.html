@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conditions on Nuyina</title>
+<link rel="icon" href="data:,">
+<meta name="description" content="Temperature, wind, light, sea and ship's motion on RSV Nuyina, a few minutes old, with traces of the last hour to week.">
+<style>
+:root { color-scheme: light dark; --bg: #f7f6f2; --fg: #1d2b36; --muted: #5b6b77; --card: #ffffff; --line: #d9dde0; --grid: #e8ebed; --accent: #c8102e; --s1: #257de0; --s2: #f47230; --warn: #8a5a00; --warnbg: #fff3d6; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #10171d; --fg: #e6ecef; --muted: #9aa9b3; --card: #18222a; --line: #2a3742; --grid: #25313b; --accent: #ff5a6e; --s1: #338ced; --s2: #e76624; --warn: #ffd27a; --warnbg: #33290f; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 1em/1.5 system-ui, sans-serif; }
+main { max-width: 68em; margin: 0 auto; padding: 1.4em 1em 3em; }
+a { color: var(--accent); }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 1.2em; }
+h1 { margin: 0; font-size: 1.5em; letter-spacing: -0.01em; }
+#when { margin: 0; color: var(--muted); }
+#warn { margin: 0.7em 0 0; padding: 0.5em 0.8em; border-radius: 6px; background: var(--warnbg); color: var(--warn); }
+nav { display: flex; gap: 0.2em; margin: 1em 0 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
+nav a { padding: 0.5em 0.8em; color: var(--muted); text-decoration: none; white-space: nowrap; border-bottom: 3px solid transparent; }
+nav a[aria-current] { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
+.controls { display: flex; flex-wrap: wrap; gap: 0.6em 1.2em; margin: 1em 0; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--card); }
+button { font: inherit; color: inherit; cursor: pointer; }
+.seg button { white-space: nowrap; border: 0; background: none; padding: 0.35em 0.8em; min-height: 2.3em; border-left: 1px solid var(--line); }
+.seg button:first-child { border-left: 0; }
+.seg button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+.seg button:focus-visible, nav a:focus-visible { outline-offset: -3px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(14em, 1fr)); gap: 0.8em; }
+.tile, .hero, .panel { background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+.tile, .hero { display: flex; flex-direction: column; padding: 0.8em 1em; color: inherit; text-decoration: none; }
+.tile:hover, .hero:hover { border-color: var(--muted); }
+.tile h2, .hero h2 { margin: 0; font-size: 0.95em; font-weight: 500; color: var(--muted); }
+.big { font-size: 1.75em; font-weight: 600; line-height: 1.25; }
+.big small { font-size: 0.55em; font-weight: 500; color: var(--muted); margin-left: 0.25em; }
+.sub { color: var(--muted); font-size: 0.9em; }
+.tile .sub:last-of-type { margin-bottom: 0.4em; }
+.spark { display: block; width: 100%; height: 2em; margin-top: auto; }
+.hero { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(13em, auto) 1fr; gap: 0 2em; align-items: center; }
+.hero .big { font-size: 4em; line-height: 1.1; }
+.hero .big small { font-size: 0.4em; }
+.hero .spark { height: 6em; margin: 0; }
+.hero .cap { text-align: right; }
+.panel { padding: 0.9em 1em 0.6em; margin: 0 0 0.9em; }
+.panel .top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 1em; }
+.panel h2 { margin: 0; font-size: 1.05em; }
+.panel h2 span { font-weight: 400; color: var(--muted); }
+.panel .now { margin-left: auto; font-weight: 600; }
+.panel .note { margin: 0; color: var(--muted); font-size: 0.88em; }
+.key { color: var(--muted); font-size: 0.9em; margin-right: 0.9em; white-space: nowrap; }
+.key i, #tip i { display: inline-block; width: 1.1em; height: 0; border-top: 3px solid; border-radius: 2px; vertical-align: 0.25em; margin-right: 0.4em; }
+i.s1 { color: var(--s1); } i.s2 { color: var(--s2); }
+.plot { display: block; width: 100%; height: auto; touch-action: pan-y; margin: 0.3em 0; }
+svg text { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+svg text.day { fill: var(--fg); }
+.grid { stroke: var(--grid); } .grid.faint { stroke: var(--grid); opacity: 0.6; } .grid.day { stroke: var(--line); }
+.base { stroke: var(--line); } .cross { stroke: var(--muted); }
+path { fill: none; stroke: var(--s1); stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+path.line { stroke-width: 2; } path.dots { stroke-width: 3.5; }
+path.s2 { stroke: var(--s2); }
+.mark { fill: var(--s1); stroke: var(--card); stroke-width: 2; } .mark.s2 { fill: var(--s2); }
+.none { color: var(--muted); margin: 1.5em 0; }
+#tip { position: fixed; z-index: 5; pointer-events: none; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 0.4em 0.7em; font-size: 0.88em; box-shadow: 0 2px 8px rgba(0,0,0,0.18); }
+#tip div:first-child { color: var(--muted); }
+#tip b { margin-right: 0.4em; }
+.busy { opacity: 0.55; }
+fieldset { border: 0; margin: 0 0 0.3em; padding: 0; display: flex; flex-wrap: wrap; gap: 0.15em 1.1em; }
+legend { float: left; width: 8em; font-weight: 600; }
+fieldset label { white-space: nowrap; }
+input { accent-color: var(--accent); }
+.pick { padding-bottom: 0.9em; }
+.tools { display: flex; flex-wrap: wrap; gap: 0.6em 1em; align-items: center; margin-top: 1em; }
+.tools button { border: 1px solid var(--line); border-radius: 6px; background: var(--card); padding: 0.35em 0.9em; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 0.9em; }
+th, td { text-align: right; padding: 0.25em 0.8em; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+th { font-weight: 500; color: var(--muted); vertical-align: bottom; }
+footer { margin-top: 2em; padding-top: 1em; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.88em; }
+[hidden] { display: none !important; }
+@media (max-width: 36em) {
+  .tiles { grid-template-columns: 1fr 1fr; gap: 0.6em; }
+  .tile { padding: 0.7em 0.8em; } .big { font-size: 1.45em; }
+  .hero { grid-template-columns: 1fr; } .hero .spark { height: 4em; }
+  .panel { padding-inline: 0.7em; } legend { width: 100%; }
+}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Conditions on Nuyina</h1><p id="when">Asking for the latest reading…</p></header>
+<p id="warn" role="status" hidden></p>
+<nav id="nav" aria-label="Pages"></nav>
+<div class="controls">
+  <div class="seg" id="range" role="group" aria-label="Time shown"></div>
+  <div class="seg" id="clock" role="group" aria-label="Clock"></div>
+  <div class="seg" id="wunit" role="group" aria-label="Wind speed unit"></div>
+</div>
+<div id="page"></div>
+<div id="tip" hidden></div>
+<footer>
+One reading a minute from the ship, sent ashore and published by the Australian Antarctic Division
+(<a href="https://data.aad.gov.au/nuyina/current">their own dashboard</a>). These are raw, unchecked values; this page
+leaves out only readings that cannot be right. Not for navigation or safety, and not an official AAD page.
+<a href="../">All Nuyina sites</a>
+</footer>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
